@@ -44,6 +44,7 @@ static unsigned char selected; /* index in the list */
 static unsigned char top;      /* index of the container on the first row */
 static unsigned char measured; /* index of the container whose usage is measured next */
 static unsigned char demo;
+static unsigned char more_keys; /* are the other keys shown? */
 
 /* In the order of the states in docker.h */
 static const unsigned char state_colors[] = {
@@ -98,8 +99,13 @@ static void draw_list(void) {
     draw_status();
 }
 
+/* The keys don't fit on the screen together, but all of them work at any time. */
 static void show_list_keys(void) {
-    show_keys(" S start/stop I info  R refresh  Q quit", " T restart    L logs  A address  M more");
+    if (more_keys) {
+        show_keys(" I info     L logs  R refresh", " A address  Q quit  M more");
+    } else {
+        show_keys(" S start/stop  P pause/resume  K kill", " T restart     D remove        M more");
+    }
 }
 
 /* Draws the whole screen, except for the messages. */
@@ -316,35 +322,6 @@ static void act(const char *action, unsigned char state) {
     }
 }
 
-/* The actions that have no key of their own. It shows only what is possible: Docker does not
-   remove a container that is up. Every other key goes back. */
-static void open_menu(void) {
-    unsigned char state = list.items[selected].state;
-    char key;
-
-    if (state > RESTARTING) {
-        show_keys(" D remove", " RUN/STOP back");
-    } else if (state == PAUSED) {
-        show_keys(" P resume   K kill", " RUN/STOP back");
-    } else {
-        show_keys(" P pause    K kill", " RUN/STOP back");
-    }
-    key = cgetc();
-    show_list_keys();
-
-    if (state > RESTARTING) {
-        if (key == 'd' && confirm("remove")) act("remove", REMOVING);
-    } else if (key == 'k') {
-        if (confirm("kill")) act("kill", STOPPING);
-    } else if (key == 'p') {
-        if (state == PAUSED) {
-            act("unpause", RUNNING);
-        } else {
-            act("pause", PAUSED);
-        }
-    }
-}
-
 /* Lets the user type the address. Returns 0 if they cancelled. */
 static unsigned char edit_address(void) {
     static char text[ADDRESS_SIZE];
@@ -433,6 +410,11 @@ static char wait_key(void) {
     return cgetc();
 }
 
+/* Is the selected container up? */
+static unsigned char is_up(void) {
+    return list.count && list.items[selected].state <= RESTARTING;
+}
+
 int main(void) {
     char key;
 
@@ -459,19 +441,33 @@ int main(void) {
             case KEY_UP:
                 if (selected > 0) select_container(selected - 1);
                 break;
+            case 'm':
+                more_keys = !more_keys;
+                show_list_keys();
+                break;
             case 's':
-                if (!list.count) break;
-                if (list.items[selected].state > RESTARTING) {
+                if (is_up()) {
+                    if (confirm("stop")) act("stop", STOPPING);
+                } else if (list.count) {
                     act("start", STARTING);
-                } else if (confirm("stop")) {
-                    act("stop", STOPPING);
                 }
                 break;
             case 't':
                 if (list.count && confirm("restart")) act("restart", RESTARTING);
                 break;
-            case 'm':
-                if (list.count) open_menu();
+            case 'p':
+                if (!is_up()) break;
+                if (list.items[selected].state == PAUSED) {
+                    act("unpause", RUNNING);
+                } else {
+                    act("pause", PAUSED);
+                }
+                break;
+            case 'k':
+                if (is_up() && confirm("kill")) act("kill", STOPPING);
+                break;
+            case 'd':
+                if (list.count && confirm("remove")) act("remove", REMOVING);
                 break;
             case 'r':
                 refresh();

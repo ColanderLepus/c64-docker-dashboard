@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { container, containers, Docker } from "./docker.mjs";
-import { DOWN, FIRST, KEYS, STATUS, STOP } from "./setup.mjs";
+import { DOWN, FIRST, STATUS } from "./setup.mjs";
 import { expectMessage, expectRows, expectTitle, listRow, start } from "./setup.mjs";
 
 // The list with "web" selected, which is up, and a database
@@ -80,24 +80,14 @@ test("stops what is up, and starts what is not", () => {
     }
 });
 
-const listKeys = [
-    " S start/stop I info  R refresh  Q quit",
-    " T restart    L logs  A address  M more",
-];
-
 test("pauses and resumes a container", () => {
     const { c64, docker } = startWithTwo();
-    c64.press("m");
-    expectRows(c64, KEYS, " P pause    K kill", " RUN/STOP back");
     c64.press("p");
     expectRows(c64, FIRST, listRow("web", "paused"), listRow("db", "running"));
     expectRows(c64, STATUS, "Up 2 days (Paused)");
     expectTitle(c64, "Docker 10.0.0.10:2375", "1/2 up");
     expectMessage(c64, "");
-    expectRows(c64, KEYS, ...listKeys);
 
-    c64.press("m");
-    expectRows(c64, KEYS, " P resume   K kill", " RUN/STOP back");
     c64.press("p");
     expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "running"));
     expectRows(c64, STATUS, "Up 2 days");
@@ -114,7 +104,7 @@ test("pauses and resumes a container", () => {
 test("notices that a container is healthy again after a pause", () => {
     const web = container("web", { Status: "Up 2 days (healthy)" });
     const { c64, docker } = startWithTwo({ containers: [web, container("db")] });
-    for (const key of "mpmp") c64.press(key);
+    for (const key of "pp") c64.press(key);
     expectRows(c64, FIRST, listRow("web", "unhealthy"), listRow("db", "running"));
     expectRows(c64, STATUS, "Up 2 days (unhealthy)");
     c64.wait(5);
@@ -135,10 +125,8 @@ test("notices that a container is healthy again after a pause", () => {
 test("kills a container", () => {
     for (const State of ["running", "paused", "restarting"]) {
         const { c64, docker } = startWithTwo({ containers: [container("web", { State })] });
-        c64.press("m");
         c64.press("k");
         expectMessage(c64, "kill web? y/n");
-        expectRows(c64, KEYS, ...listKeys);
         assert.deepEqual(docker.requests, []);
         c64.press("y");
         assert.equal(docker.requests[0], `POST /containers/${shortId(docker)}/kill`);
@@ -153,8 +141,6 @@ test("removes a container that is not up", () => {
     for (let i = 0; i < 18; ++i) c64.press(i < 17 ? DOWN : "r"); // to number 18
     const { Id } = docker.containers[17];
     docker.requests = [];
-    c64.press("m");
-    expectRows(c64, KEYS, " D remove", " RUN/STOP back");
     c64.press("d");
     expectMessage(c64, "remove my_app-18? y/n");
     c64.press("y");
@@ -168,7 +154,6 @@ test("removes a container that is not up", () => {
     expectRows(c64, STATUS, docker.containers[17].Status);
     expectTitle(c64, "Docker 10.0.0.10:2375", "13/18 up");
     expectMessage(c64, "");
-    expectRows(c64, KEYS, ...listKeys);
 });
 
 test("removes the last containers", () => {
@@ -179,7 +164,7 @@ test("removes the last containers", () => {
     c64.press(DOWN);
     c64.press(DOWN);
     for (const left of [["a", "b"], ["a"], []]) {
-        for (const key of ["m", "d", "y"]) c64.press(key);
+        for (const key of "dy") c64.press(key);
         expectRows(c64, FIRST, ...left.map((name) => listRow(name, "exited")), "");
         expectTitle(c64, "Docker 10.0.0.10:2375", `0/${left.length} up`);
         for (let i = 0; i < 3; ++i) assert.equal(c64.isReversed(FIRST + i), i === left.length - 1);
@@ -189,35 +174,21 @@ test("removes the last containers", () => {
     assert.deepEqual(docker.containers, []);
 });
 
-test("leaves the menu with any other key", () => {
-    const { c64, docker } = startWithTwo();
-    for (const keys of [[STOP], ["d"], ["m"], ["k", "n"], [DOWN]]) {
-        for (const key of ["m", ...keys]) c64.press(key);
-        expectRows(c64, KEYS, ...listKeys);
-        expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "running"));
-        assert.ok(c64.isReversed(FIRST));
-        expectMessage(c64, "");
-    }
-    docker.containers[0].State = "exited";
-    c64.press("r");
-    docker.requests = [];
-    for (const keys of [["p"], ["k"], ["d", "n"]]) {
-        for (const key of ["m", ...keys]) c64.press(key);
-        expectRows(c64, KEYS, ...listKeys);
-        expectMessage(c64, "");
-    }
+test("does not pause or kill a container that is not up", () => {
+    const { c64, docker } = startWithTwo({ containers: [container("web", { State: "exited" })] });
+    for (const key of "pk") c64.press(key);
     assert.deepEqual(docker.requests, []);
+    expectMessage(c64, "");
 });
 
 test("shows why Docker does not remove a container", () => {
-    const { c64, docker } = start({ containers: [container("web", { State: "exited" })] });
-    docker.containers[0].State = "running"; // the C64 does not know yet
-    for (const key of ["m", "d", "y"]) c64.press(key);
+    const { c64 } = start({ containers: [container("web")] });
+    for (const key of "dy") c64.press(key);
     const message =
         'cannot remove container "/web": container is running: ' +
         "stop the container before removing or force remove";
     expectMessage(c64, ...message.slice(-79).match(/.{1,40}/g).map((row) => row.trimEnd()));
-    expectRows(c64, FIRST, listRow("web", "exited"));
+    expectRows(c64, FIRST, listRow("web", "running"));
 });
 
 test("shows what it is doing meanwhile", () => {

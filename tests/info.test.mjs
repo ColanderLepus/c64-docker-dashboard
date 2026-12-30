@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { container } from "./docker.mjs";
-import { DOWN, F1, F7, FIRST, LIGHT_BLUE, PAGE_HEIGHT, STOP, UP, WHITE } from "./setup.mjs";
+import { DOWN, F1, F7, FIRST, KEYS, LIGHT_BLUE, LIST_KEYS } from "./setup.mjs";
+import { PAGE_HEIGHT, STOP, UP, WHITE } from "./setup.mjs";
 import { expectMessage, expectRows, expectTitle, start } from "./setup.mjs";
 
 // Opens the page of a container with these details.
@@ -56,7 +57,7 @@ test("shows the details of a container", () => {
 
     c64.press(STOP);
     expectRows(c64, FIRST, "web                              running", "");
-    expectRows(c64, 23, " S start/stop I info  R refresh  Q quit");
+    expectRows(c64, KEYS, ...LIST_KEYS);
 });
 
 test("shows every kind of network", () => {

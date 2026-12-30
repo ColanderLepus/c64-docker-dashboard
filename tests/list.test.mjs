@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { container, containers, Docker } from "./docker.mjs";
-import { DOWN, FIRST, LIST_HEIGHT, STATUS, UP } from "./setup.mjs";
+import { DOWN, F1, F7, FIRST, KEYS, LIST_HEIGHT, LIST_KEYS, MORE_KEYS } from "./setup.mjs";
+import { STATUS, STOP, UP } from "./setup.mjs";
 import { LIGHT_GREEN, LIGHT_RED, WHITE } from "./setup.mjs";
 import { expectMessage, expectRows, expectTitle, listRow, start } from "./setup.mjs";
 
@@ -45,8 +46,7 @@ test("shows the containers, and how many are up", () => {
         "Up 3 days (healthy)",
         "",
         "",
-        " S start/stop I info  R refresh  Q quit",
-        " T restart    L logs  A address  M more",
+        ...LIST_KEYS,
     );
 });
 
@@ -163,7 +163,7 @@ test("keeps the same container selected after a refresh", () => {
 test("does nothing without a container", () => {
     const { c64, docker } = start();
     docker.requests = [];
-    for (const key of ["s", "t", "i", "l", "m", UP, DOWN]) c64.press(key);
+    for (const key of ["s", "t", "p", "k", "i", "l", "d", UP, DOWN]) c64.press(key);
     expectMessage(c64, "no containers");
     assert.deepEqual(docker.requests, []);
 });
@@ -241,6 +241,55 @@ test("does not flicker when it looks again at a container", () => {
     while (docker.requests.length < 2) {
         c64.step();
         assert.equal(c64.color(FIRST, 38), LIGHT_RED);
+    }
+});
+
+test("shows the other keys with M, while the list stays up to date", () => {
+    const { c64, docker } = start({ containers: [container("web"), container("db")] });
+    for (const keys of [MORE_KEYS, LIST_KEYS, MORE_KEYS]) {
+        c64.press("m");
+        expectRows(c64, KEYS, ...keys);
+        for (const key of [F1, F7, DOWN, UP, STOP, "x"]) c64.press(key);
+        expectRows(c64, KEYS, ...keys);
+        expectMessage(c64, "");
+    }
+    docker.containers[0].Status = "Up 3 days";
+    docker.containers.pop();
+    c64.wait(1);
+    expectRows(c64, FIRST, listRow("web", "running", "      100M"), "");
+    expectRows(c64, STATUS, "Up 3 days");
+    expectRows(c64, KEYS, ...MORE_KEYS);
+});
+
+test("has every key, whichever are shown", () => {
+    for (const keys of [LIST_KEYS, MORE_KEYS]) {
+        const { c64, docker } = start({ containers: [container("web"), container("db")] });
+        if (keys === MORE_KEYS) c64.press("m");
+        for (const action of ["stop", "restart", "kill", "remove"]) {
+            c64.press({ stop: "s", restart: "t", kill: "k", remove: "d" }[action]);
+            expectMessage(c64, `${action} web? y/n`);
+            c64.press("n");
+        }
+        c64.press("p");
+        expectRows(c64, FIRST, listRow("web", "paused"));
+        c64.press(DOWN);
+        assert.ok(c64.isReversed(FIRST + 1));
+        docker.requests = [];
+        c64.press("r");
+        assert.deepEqual(docker.requests, ["GET /containers/json?limit=4"]);
+        expectRows(c64, KEYS, ...keys);
+
+        // These have a screen of their own
+        for (const [key, row, text] of [
+            ["i", 0, " Info db"],
+            ["l", 0, " Logs db"],
+            ["a", 3, " Address of the Docker server:"],
+        ]) {
+            c64.press(key);
+            assert.ok(c64.row(row).startsWith(text), c64.row(row));
+            c64.press(STOP);
+            expectRows(c64, KEYS, ...keys);
+        }
     }
 });
 

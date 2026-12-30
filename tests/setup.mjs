@@ -26,6 +26,13 @@ export const STATUS = 20;
 export const MESSAGE = 21;
 export const KEYS = 23;
 
+// The keys below the list, and the others
+export const LIST_KEYS = [
+    " S start/stop  P pause/resume  K kill",
+    " T restart     D remove        M more",
+];
+export const MORE_KEYS = [" I info     L logs  R refresh", " A address  Q quit  M more"];
+
 // Colors
 export const WHITE = 1;
 export const LIGHT_RED = 10;

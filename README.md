@@ -2,7 +2,7 @@
 
 A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers on your server with their CPU and memory use, starts, stops, pauses and removes them, and shows their details and logs.
 
-![dockman64 with demo data: a list of containers with their CPU and memory use and their states, and the keys to start, stop and restart them](docs/screenshot.png)
+![dockman64 with demo data: a list of containers with their CPU and memory use and their states, and the keys to control them](docs/screenshot.png)
 
 The C64 talks directly to the Docker Engine API over your local network. There is no helper program to install on the server.
 
@@ -64,14 +64,17 @@ In the VICE emulator, which has no command interface, the program shows made-up 
 | Cursor up/down | Select a container |
 | S | Start the container, or stop it if it is up |
 | T | Restart the container |
+| P | Pause the container, or resume it if it is paused |
+| K | Kill the container |
+| D | Remove the container |
+| M | Switch between these keys and the ones below on the screen |
 | I | Show information about the container: image, command, status, date, network, ports and mounts |
 | L | Show the last 100 lines of the container's logs |
 | R | Refresh the list |
 | A | Change the address of the Docker server |
-| M | More for the container: P pauses or resumes it, K kills it, and D removes it |
 | Q | Quit |
 
-Stop, restart, kill and remove ask for confirmation first. Only a container that is not up can be removed. Its volumes are kept.
+All of these work at any time: M is only there because the keys don't fit on the screen together. Stop, restart, kill and remove ask for confirmation first. Only a container that is not up can be removed. Its volumes are kept.
 
 On the information and log pages, the cursor keys scroll, F1 and F7 go a page up or down, R loads the page again, and RUN/STOP goes back to the list, also while a log is still loading. Long log lines continue on the next row, and the last 200 rows are kept.
 
