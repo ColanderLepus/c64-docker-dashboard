@@ -4,7 +4,7 @@ A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers o
 
 ![dockman64: a list of containers with their CPU and memory use and their states, and the keys to control them](docs/screenshot.png)
 
-The C64 talks directly to the Docker Engine API over your local network. There is no helper program to install on the server.
+The C64 talks directly to the Docker Engine API over your local network.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ The C64 talks directly to the Docker Engine API over your local network. There i
 
 In the Ultimate's settings, enable:
 
-- **Command Interface**, which the program uses to reach the network. In firmware 1.2 it is on the Memory page.
+- **Command Interface**, which the program uses to reach the network.
 - **Web Remote Control Service**, if you want to send the program to the C64 from your PC.
 
 ## Run
@@ -78,7 +78,7 @@ Replace `10.0.0.64` with your C64's address. If the Ultimate has a network passw
 | A | Change the address of the Docker server |
 | Q | Quit |
 
-All of these work at any time: M is only there because the keys don't fit on the screen together. Stop, restart, kill and remove ask for confirmation first. Only a container that is not up can be removed. Its volumes are kept.
+All of these work at any time: M is only there because the keys don't fit on the screen together. Stop, restart, kill and remove ask for confirmation first.
 
 On the information and log pages, the cursor keys scroll, F1 and F7 go a page up or down, R loads the page again, and RUN/STOP goes back to the list, also while a log is still loading. Long log lines continue on the next row, and the last 200 rows are kept.
 
@@ -122,3 +122,7 @@ To run only some of the tests, add their names, for example `list logs`. If `cl6
 ## License
 
 [MIT](LICENSE)
+
+---
+
+*Most of the code, tests and documentation were written by AI, using [Claude Code](https://claude.com/claude-code). It was guided by an experienced developer, who decided what the program should do and tested it on a real Commodore 64 Ultimate.*
