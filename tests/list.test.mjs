@@ -1,0 +1,203 @@
+// The list of containers
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { container, containers, Docker } from "./docker.mjs";
+import { DOWN, FIRST, LIST_HEIGHT, STATUS, UP } from "./setup.mjs";
+import { LIGHT_GREEN, LIGHT_RED, WHITE } from "./setup.mjs";
+import { expectMessage, expectRows, expectTitle, listRow, start } from "./setup.mjs";
+
+const MAX_CONTAINERS = 64;
+
+// Checks the rows of the list, which starts with container "top", and the one below it.
+function expectList(c64, all, top, selected) {
+    for (let i = top; i < top + LIST_HEIGHT; ++i) {
+        const row = FIRST + i - top;
+        const isUp = all[i]?.State === "running";
+        const text = all[i] ? listRow(all[i].Names[0].slice(1), all[i].State) : "";
+        expectRows(c64, row, text);
+        assert.equal(c64.isReversed(row), i === selected && i < all.length, `row ${row}`);
+        if (!all[i]) continue;
+        assert.equal(c64.color(row, 1), WHITE);
+        assert.equal(c64.color(row, 38), isUp ? LIGHT_GREEN : LIGHT_RED);
+    }
+    expectRows(c64, STATUS, all[selected]?.Status ?? "");
+}
+
+test("shows the containers, and how many are up", () => {
+    const { c64 } = start({
+        containers: [
+            container("web", { Status: "Up 3 days (healthy)" }),
+            container("My_Database"),
+            container("backup", { State: "exited", Status: "Exited (0) 6 hours ago" }),
+        ],
+    });
+    expectRows(
+        c64,
+        0,
+        " Docker 10.0.0.10:2375           2/3 up",
+        "",
+        " web                            running",
+        " My_Database                    running",
+        " backup                          exited",
+        ...Array(14).fill(""),
+        "─".repeat(40),
+        "Up 3 days (healthy)",
+        "",
+        "",
+        " S start/stop I info  R refresh  Q quit",
+        " T restart    L logs  A address",
+    );
+});
+
+for (const count of [0, 1, 3, 4, 5, 17, 18, 33, 64, 65]) {
+    test(`scrolls through ${count} containers`, () => {
+        const all = containers(count);
+        const shown = all.slice(0, MAX_CONTAINERS);
+        const { c64 } = start({ containers: all });
+
+        const up = shown.filter((item) => item.State === "running").length;
+        expectTitle(c64, "Docker 10.0.0.10:2375", `${up}/${shown.length} up`);
+        if (count > MAX_CONTAINERS) expectMessage(c64, "there are more than fit in this list");
+        else expectMessage(c64, count ? "" : "no containers");
+
+        let top = 0;
+        let selected = 0;
+        const last = Math.max(0, shown.length - 1);
+        const press = (key) => {
+            c64.press(key);
+            if (key === DOWN) selected = Math.min(selected + 1, last);
+            if (key === UP) selected = Math.max(selected - 1, 0);
+            top = Math.max(Math.min(top, selected), selected - LIST_HEIGHT + 1);
+            expectList(c64, shown, top, selected);
+        };
+        expectList(c64, shown, top, selected);
+        for (let i = 0; i <= count; ++i) press(DOWN);
+        press("r");
+        for (let i = 0; i <= count; ++i) press(UP);
+    });
+}
+
+test("fetches containers one by one if four are too much for the firmware", () => {
+    const ports = Array.from({ length: 100 }, (_, i) => ({
+        IP: "0.0.0.0",
+        PrivatePort: 20000 + i,
+        PublicPort: 20000 + i,
+        Type: "udp",
+    }));
+    const labels = { description: "x".repeat(14500) };
+    for (const details of [{ Ports: ports }, { Labels: labels }]) {
+        for (const large of [[0], [3], [5], [10], [0, 1, 2], [2, 6, 9], [...Array(11).keys()]]) {
+            const all = containers(11);
+            for (const i of large) Object.assign(all[i], details);
+            const { c64, ultimate } = start({ containers: all });
+            assert.ok(ultimate.refusedJson > 0, "four were not too much");
+            expectList(c64, all, 0, 0);
+            expectMessage(c64, "");
+        }
+    }
+});
+
+test("shows every state of a container", () => {
+    const states = [
+        ["running", "Up 2 days", "running"],
+        ["running", "Up 2 days (healthy)", "running"],
+        ["running", "Up 2 days (unhealthy)", "unhealthy"],
+        ["running", "Up 2 seconds (health: starting)", "starting"],
+        ["paused", "Up 2 days (Paused)", "paused"],
+        ["restarting", "Restarting (1) 8 seconds ago", "restarting"],
+        ["exited", "Exited (0) 6 hours ago", "exited"],
+        ["created", "Created", "created"],
+        ["dead", "Dead", "dead"],
+        ["removing", "Removal In Progress", "removing"],
+        ["something new", "", "unknown"],
+    ];
+    const { c64 } = start({
+        containers: states.map(([State, Status], i) => container(`c${i}`, { State, Status })),
+    });
+    expectRows(c64, FIRST, ...states.map(([, , shown], i) => listRow(`c${i}`, shown)));
+    expectTitle(c64, "Docker 10.0.0.10:2375", "4/11 up");
+});
+
+test("cuts long texts", () => {
+    const { c64 } = start({
+        docker: new Docker(
+            [
+                container("a-name-of-more-than-26-characters", {
+                    State: "restarting",
+                    Status: "Up Less than a second (health: starting), and even more",
+                }),
+            ],
+            "abcdefghijklmnopqrstuvwxyz.local:65535",
+        ),
+    });
+    expectRows(c64, 0, " Docker abcdefghijklmnopqrstuvwx 0/1 up");
+    expectRows(c64, FIRST, " a-name-of-more-than-26-cha  restarting");
+    expectRows(c64, STATUS, "Up Less than a second (health: starting)");
+});
+
+test("keeps the same container selected after a refresh", () => {
+    const { c64, docker } = start({ containers: containers(40) });
+    for (let i = 0; i < 20; ++i) c64.press(DOWN);
+    expectList(c64, docker.containers, 4, 20);
+
+    docker.containers.unshift(container("new"));
+    c64.press("r");
+    expectList(c64, docker.containers, 5, 21);
+
+    // If that container is gone, the next one is selected
+    docker.containers.splice(21, 1);
+    c64.press("r");
+    expectList(c64, docker.containers, 5, 21);
+
+    docker.containers.length = 3;
+    c64.press("r");
+    expectList(c64, docker.containers, 0, 2);
+
+    docker.containers.length = 0;
+    c64.press("r");
+    expectList(c64, [], 0, 0);
+    expectMessage(c64, "no containers");
+});
+
+test("does nothing without a container", () => {
+    const { c64, docker } = start();
+    docker.requests = [];
+    for (const key of ["s", "t", "i", "l", UP, DOWN]) c64.press(key);
+    expectMessage(c64, "no containers");
+    assert.deepEqual(docker.requests, []);
+});
+
+test("looks again at a container that is starting, until it is up", () => {
+    const { c64, docker } = start({
+        containers: [
+            container("web"),
+            container("db", { Status: "Up 2 seconds (health: starting)" }),
+        ],
+    });
+    const [web, db] = docker.containers;
+    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "starting"));
+    web.Status = "Up 3 days";
+
+    docker.requests = [];
+    c64.wait(6);
+    const filter = encodeURIComponent(JSON.stringify({ id: [db.Id.slice(0, 12)] }));
+    const url = `/containers/json?limit=1&filters=${filter}`;
+    assert.deepEqual(docker.requests, [`GET ${url}`]);
+    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "starting"));
+
+    db.Status = "Up 9 seconds (healthy)";
+    c64.wait(5);
+    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "running"));
+    expectRows(c64, STATUS, "Up 2 days"); // that of the other container is left alone
+
+    docker.requests = [];
+    c64.wait(11);
+    assert.deepEqual(docker.requests, []);
+});
+
+test("quits to BASIC", () => {
+    const { c64 } = start({ containers: containers(3) });
+    c64.press("q");
+    expectRows(c64, 0, "", "ready.", "", "");
+});

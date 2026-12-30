@@ -102,6 +102,19 @@ The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, 
 | [src/demo.c](src/demo.c) | Made-up containers for VICE |
 | [tools/run-on-c64u.mjs](tools/run-on-c64u.mjs) | Sends a program to the C64 and runs it |
 | [tools/screenshot.mjs](tools/screenshot.mjs) | Saves the C64's screen as a PNG |
+| [tests](tests) | The tests, and the simulated C64, Ultimate and Docker server |
+
+## Tests
+
+The tests run the program on a simulated C64 that is connected to a simulated Ultimate and Docker server. They check what is on the screen, what the program asks Docker, how long the C64 is busy, and what happens if something goes wrong.
+
+They need Node.js, cc65, and the C64's BASIC and KERNAL ROMs, which come with the VICE emulator:
+
+```bash
+node tests/run.mjs path/to/VICE/C64
+```
+
+To run only some of the tests, add their names, for example `list logs`. If `cl65` is not in the `PATH`, set the `CL65` environment variable to its location.
 
 ## License
 
