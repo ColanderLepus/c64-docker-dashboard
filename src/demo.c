@@ -2,30 +2,18 @@
 
 #include "docker.h"
 
-/* Enough to need scrolling, with every state that Docker knows. */
+/* One for each of ten of the most downloaded official images on Docker Hub. */
 static struct container demo_containers[] = {
-    {"dashboard", "running", "Up 4 minutes"},
-    {"web-frontend", "running", "Up 3 hours (healthy)"},
-    {"web-backend", "running", "Up 3 hours (unhealthy)"},
-    {"database", "running", "Up 12 days (healthy)"},
-    {"database-backup", "exited", "Exited (0) 6 hours ago"},
-    {"cache", "running", "Up 12 days"},
-    {"queue", "paused", "Up 2 days (Paused)"},
-    {"worker-1", "running", "Up 2 days"},
-    {"worker-2", "restarting", "Restarting (1) 8 seconds ago"},
-    {"worker-3", "exited", "Exited (137) 2 days ago"},
-    {"mail_server", "running", "Up 5 weeks"},
-    {"a-name-of-26-characters-ok", "running", "Up 5 weeks"},
-    {"media-player", "running", "Up 9 days (healthy)"},
-    {"photo-library", "running", "Up 9 days"},
-    {"home-automation", "running", "Up 9 days"},
-    {"game-server", "created", "Created"},
-    {"wiki", "running", "Up 7 weeks"},
-    {"git", "running", "Up 7 weeks (healthy)"},
-    {"build-runner", "dead", "Dead"},
-    {"old-website", "removing", "Removal In Progress"},
-    {"monitoring", "running", "Up 7 weeks"},
-    {"reverse-proxy", "running", "Up 7 weeks (healthy)"},
+    {"node-frontend", "running", "Up 4 minutes (healthy)"},
+    {"python-api", "running", "Up 4 minutes (unhealthy)"},
+    {"alpine-backup", "exited", "Exited (0) 6 hours ago"},
+    {"nginx-proxy", "running", "Up 3 days (healthy)"},
+    {"redis-cache", "running", "Up 3 days"},
+    {"memcached-sessions", "running", "Up 3 days"},
+    {"busybox-cron", "restarting", "Restarting (1) 8 seconds ago"},
+    {"postgres-main", "running", "Up 12 days (healthy)"},
+    {"mysql-wordpress", "running", "Up 12 days"},
+    {"ubuntu-dev", "paused", "Up 2 weeks (Paused)"},
 };
 
 void demo_load(struct container_list *list) {
