@@ -34,6 +34,12 @@ To build the program yourself, you need [cc65](https://cc65.github.io/):
 cl65 -t c64 -Osr -Cl -o dockman64.prg src/main.c src/config.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
 ```
 
+Optionally, pack the program with [Exomizer](https://bitbucket.org/magli143/exomizer), so that it loads faster from a disk. It unpacks itself when it starts:
+
+```bash
+exomizer sfx basic -t64 -n -o dockman64.prg dockman64.prg
+```
+
 Put the program on a disk image, for example with `c1541` from the VICE emulator:
 
 ```bash
