@@ -78,9 +78,9 @@ export function expectRows(c64, first, ...expected) {
     });
 }
 
-// A container in the list
-export function listRow(name, state) {
-    return ` ${name}`.padEnd(39 - state.length) + state;
+// A container in the list, with its usage if that is known, such as "12.3% 310M"
+export function listRow(name, state, usage = "") {
+    return (name.padEnd(19) + usage).padEnd(40 - state.length) + state;
 }
 
 export function expectMessage(c64, text, hint = "") {

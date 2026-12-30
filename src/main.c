@@ -6,6 +6,7 @@
  */
 #include <c64.h>
 #include <conio.h>
+#include <stddef.h>
 #include <string.h>
 #include <time.h>
 
@@ -22,13 +23,13 @@
 #define LINE_ROW 19
 #define STATUS_ROW 20
 
+/* The columns of the list: the name, the usage of the CPU and memory, and the state */
+#define USAGE_COLUMN 19
+
 /* The screen to change the address */
 #define PROMPT_ROW 3
 #define INPUT_ROW 5
 #define HELP_ROW 7
-
-/* How often to look again at containers that are starting or unhealthy */
-#define UPDATE_SECONDS 1
 
 static struct container_list list;
 
@@ -41,6 +42,7 @@ typedef char new_list_fits[sizeof(list) <= sizeof(text_rows) ? 1 : -1]; /* or it
 static unsigned char outdated; /* the last refresh failed */
 static unsigned char selected; /* index in the list */
 static unsigned char top;      /* index of the container on the first row */
+static unsigned char measured; /* index of the container whose usage is measured next */
 static unsigned char demo;
 
 /* In the order of the states in docker.h */
@@ -50,7 +52,7 @@ static const unsigned char state_colors[] = {
 };
 
 static void draw_title(void) {
-    static char count[12];
+    static char count[13];
     unsigned char i;
     unsigned char running = 0;
 
@@ -61,8 +63,12 @@ static void draw_title(void) {
     append_number(count, running);
     strcat(count, "/");
     append_number(count, list.count);
-    strcat(count, " up");
-    show_title(" Docker ", demo ? "demo data" : docker_address, outdated ? "outdated" : count);
+    strcat(count, " up ");
+    show_title(" Docker ", demo ? "demo data" : docker_address, outdated ? "outdated " : count);
+}
+
+static unsigned char is_on_screen(unsigned char index) {
+    return index >= top && index < top + LIST_HEIGHT && index < list.count;
 }
 
 static void draw_container(unsigned char index) {
@@ -70,8 +76,12 @@ static void draw_container(unsigned char index) {
 
     line_start(LIST_ROW + index - top, (index == selected && index < list.count) ? REVERSE : 0);
     if (index < list.count) {
-        line_add(" ");
-        line_add(item->name);
+        if (item->state <= PAUSED) {
+            line_column(item->name, USAGE_COLUMN);
+            line_add(item->usage);
+        } else {
+            line_add(item->name);
+        }
         line_right(state_colors[item->state], state_names[item->state]);
     }
     line_end(COLOR_WHITE);
@@ -163,6 +173,30 @@ static void find_selected(void) {
     if (selected >= NEW_LIST->count) selected = NEW_LIST->count ? NEW_LIST->count - 1 : 0;
 }
 
+/* The usage is the last part of a container. */
+#define USAGE_SIZE (sizeof(struct container) - offsetof(struct container, usage))
+
+/* Takes what is known about the usage over to the new list. Most containers are still in
+   the same place there, so it looks there first. */
+static void keep_usage(void) {
+    struct container *item = NEW_LIST->items;
+    const struct container *old;
+    unsigned char i, j, left;
+
+    for (i = 0; i < NEW_LIST->count; ++i, ++item) {
+        if (item->state > PAUSED) continue;
+        j = i;
+        for (left = list.count; left; --left, ++j) {
+            if (j >= list.count) j = 0;
+            old = &list.items[j];
+            if (memcmp(old->id, item->id, sizeof(item->id)) == 0) {
+                memcpy(item->usage, old->usage, USAGE_SIZE);
+                break;
+            }
+        }
+    }
+}
+
 /* Shows the list after containers came or went. */
 static void show_list(void) {
     if (top + LIST_HEIGHT > list.count) {
@@ -184,6 +218,7 @@ static void refresh(void) {
             return;
         }
         find_selected();
+        keep_usage();
         list.count = NEW_LIST->count;
         list.more = NEW_LIST->more;
         memcpy(list.items, NEW_LIST->items, list.count * sizeof(struct container));
@@ -198,20 +233,33 @@ static unsigned char update(unsigned char index) {
         refresh();
         return 0;
     }
-    if (index >= top && index < top + LIST_HEIGHT) draw_container(index);
+    if (is_on_screen(index)) draw_container(index);
     if (index == selected) draw_status();
     draw_title();
     return 1;
 }
 
-/* Updates the containers that are starting or unhealthy, until a key is pressed. Docker
-   calls a container unhealthy after a pause too, until its next health check. */
-static void update_health(void) {
+/* Updates the selected container, whose status says how long it has been up, and those that
+   are starting or unhealthy, until a key is pressed. Docker calls a container unhealthy
+   after a pause too, until its next health check. */
+static void update_states(void) {
     unsigned char i, state;
 
     for (i = 0; i < list.count && !kbhit(); ++i) {
         state = list.items[i].state;
-        if ((state == STARTING || state == UNHEALTHY) && !update(i)) return;
+        if ((i == selected || state == STARTING || state == UNHEALTHY) && !update(i)) return;
+    }
+}
+
+/* Measures what a container on the screen uses, if it is up. */
+static void update_usage(unsigned char index) {
+    struct container *item = &list.items[index];
+
+    if (item->state > PAUSED) return;
+    if (docker_usage(item)) {
+        draw_container(index);
+    } else {
+        update(index); /* it has stopped, or there is something wrong with the server */
     }
 }
 
@@ -363,14 +411,23 @@ static unsigned char load_address(void) {
     return config_load(text, sizeof(text)) && docker_set_address(text);
 }
 
-/* Waits for a key, and keeps an eye on the health of containers meanwhile. */
+/* Waits for a key, and keeps the list up to date meanwhile: the states every second, and
+   the usage in between. It starts with that after half a second, so that it is not in the
+   way of someone who presses one key after another. */
 static char wait_key(void) {
-    unsigned int start = (unsigned int)clock();
+    unsigned int start = (unsigned int)clock() - TICKS_PER_SECOND / 2;
+    unsigned char measuring = 0;
 
     while (!kbhit()) {
-        if (!outdated && (unsigned int)clock() - start >= UPDATE_SECONDS * TICKS_PER_SECOND) {
-            update_health();
+        if (outdated) continue;
+        if ((unsigned int)clock() - start >= TICKS_PER_SECOND) {
+            update_states();
             start = (unsigned int)clock();
+            if (!is_on_screen(measured)) measured = top; /* all were, or the list has scrolled */
+            measuring = !demo;
+        } else if (measuring && is_on_screen(measured)) {
+            update_usage(measured);
+            ++measured;
         }
     }
     return cgetc();

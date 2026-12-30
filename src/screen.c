@@ -7,6 +7,7 @@
 /* The row that is being drawn */
 static unsigned char *line;
 static unsigned char length;  /* what is drawn so far */
+static unsigned char limit = SCREEN_WIDTH;
 static unsigned char reverse; /* added to each screen code */
 static unsigned char right;   /* where the part at the right starts */
 static unsigned char right_color;
@@ -22,7 +23,7 @@ void line_add(const char *text) {
     const char *next = text; /* a local variable is faster to read than a parameter */
     unsigned char c;
 
-    while (length != SCREEN_WIDTH && (c = *next) != 0) {
+    while (length != limit && (c = *next) != 0) {
         if (c >= 0x40) c -= 0x40; /* PETSCII to screen code */
         if (c >= 0x80) c -= 0x40;
         c |= reverse;
@@ -37,8 +38,16 @@ static void fill_to(unsigned char column) {
     length = column;
 }
 
+/* There is always a space before the next part. */
+void line_column(const char *text, unsigned char next) {
+    limit = next - 1;
+    line_add(text);
+    limit = SCREEN_WIDTH;
+    fill_to(next);
+}
+
 void line_right(unsigned char color, const char *text) {
-    right = SCREEN_WIDTH - 1 - strlen(text);
+    right = SCREEN_WIDTH - strlen(text);
     right_color = color;
     if (length >= right) length = right - 1;
     fill_to(right);

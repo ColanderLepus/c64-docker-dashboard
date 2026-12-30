@@ -34,9 +34,9 @@ unsigned char uci_present(void);
 
 /* The functions below return 0 if the Ultimate does not answer. */
 
-/* Call this first in everything that the user asks for. It also starts the clock
-   of the C64 again, which jumps back to 0 after a day: never while clock() is used
-   to wait for something. */
+/* Call this first in everything that takes one or more commands. It also keeps the clock
+   of the C64 from jumping back to 0 after a day, without changing the lowest 16 bits of
+   clock(): use only those to wait for something. */
 unsigned char uci_reset(void);
 
 /* To send a command: uci_begin(), its arguments, then uci_run(). */

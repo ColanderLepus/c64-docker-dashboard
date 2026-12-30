@@ -21,6 +21,20 @@ test("is fast with 12 containers", () => {
     expectTime("Restarting a container", c64.press("y"), 110);
 });
 
+test("measures the usage fast", () => {
+    for (const [isOld, limit] of [
+        [false, 140],
+        [true, 205],
+    ]) {
+        const { c64, docker } = start({ containers: containers(12) });
+        docker.isOld = isOld;
+        while (docker.measured.length < 1) c64.step();
+        const first = c64.cpu.cycles;
+        while (docker.measured.length < 8) c64.step(); // all that are up
+        expectTime("Each container", (c64.cpu.cycles - first) / 7 / 985.248, limit);
+    }
+});
+
 test("is fast with 100 lines of logs", () => {
     const { c64, docker } = start({ containers: containers(1) });
     docker.logs = Array(100).fill("12:00:00 GET /some/page.html?with=parameters 200 OK in 15 ms");

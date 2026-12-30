@@ -11,7 +11,7 @@
 /* The firmware itself gives up on a silent server after 30 seconds. */
 #define TIMEOUT_SECONDS 40
 
-#define KERNAL_CLOCK ((volatile unsigned char *)0xA0) /* 3 bytes, highest first */
+#define KERNAL_CLOCK_HIGH (*(volatile unsigned char *)0xA0) /* of 3 bytes */
 
 #define UCI_CONTROL (*(volatile unsigned char *)0xDF1C) /* write */
 #define UCI_STATE (*(volatile unsigned char *)0xDF1C)   /* read */
@@ -63,9 +63,7 @@ unsigned char uci_present(void) {
 }
 
 unsigned char uci_reset(void) {
-    KERNAL_CLOCK[2] = 0;
-    KERNAL_CLOCK[1] = 0;
-    KERNAL_CLOCK[0] = 0;
+    KERNAL_CLOCK_HIGH = 0;
     uci_timed_out = 0;
     UCI_CONTROL = CTRL_CLR_ERR;
     if (UCI_STATE & STATE_MASK) UCI_CONTROL = CTRL_ABORT;

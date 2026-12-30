@@ -37,9 +37,9 @@ test("shows the containers, and how many are up", () => {
         0,
         " Docker 10.0.0.10:2375           2/3 up",
         "",
-        " web                            running",
-        " My_Database                    running",
-        " backup                          exited",
+        "web                              running",
+        "My_Database                      running",
+        "backup                            exited",
         ...Array(14).fill(""),
         "─".repeat(40),
         "Up 3 days (healthy)",
@@ -132,7 +132,7 @@ test("cuts long texts", () => {
         ),
     });
     expectRows(c64, 0, " Docker abcdefghijklmnopqrstuvwx 0/1 up");
-    expectRows(c64, FIRST, " a-name-of-more-than-26-cha  restarting");
+    expectRows(c64, FIRST, "a-name-of-more-than-26-cha    restarting");
     expectRows(c64, STATUS, "Up Less than a second (health: starting)");
 });
 
@@ -168,32 +168,69 @@ test("does nothing without a container", () => {
     assert.deepEqual(docker.requests, []);
 });
 
+// The request for one container
+function requestFor(container) {
+    const filter = encodeURIComponent(JSON.stringify({ id: [container.Id.slice(0, 12)] }));
+    return `GET /containers/json?limit=1&filters=${filter}`;
+}
+
 test("looks again at a container that is starting, until it is up", () => {
     const { c64, docker } = start({
         containers: [
             container("web"),
+            container("api"),
             container("db", { Status: "Up 2 seconds (health: starting)" }),
         ],
     });
-    const [web, db] = docker.containers;
-    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "starting"));
-    web.Status = "Up 3 days";
+    const [web, api, db] = docker.containers;
+    expectRows(c64, FIRST + 2, listRow("db", "starting"));
+    api.Status = "Up 3 days (unhealthy)"; // the C64 does not know until it asks
 
     docker.requests = [];
-    c64.wait(1.5);
-    const filter = encodeURIComponent(JSON.stringify({ id: [db.Id.slice(0, 12)] }));
-    const url = `/containers/json?limit=1&filters=${filter}`;
-    assert.deepEqual(docker.requests, [`GET ${url}`]);
-    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "starting"));
+    c64.wait(1.4);
+    assert.deepEqual(docker.requests, [requestFor(web), requestFor(db)]);
+    const usage = "      100M";
+    expectRows(c64, FIRST + 1, listRow("api", "running", usage), listRow("db", "starting", usage));
 
     db.Status = "Up 9 seconds (healthy)";
-    c64.wait(1.5);
-    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "running"));
-    expectRows(c64, STATUS, "Up 2 days"); // that of the other container is left alone
+    c64.wait(1);
+    expectRows(c64, FIRST + 2, listRow("db", "running", " 5.0% 100M"));
 
     docker.requests = [];
     c64.wait(3);
-    assert.deepEqual(docker.requests, []);
+    assert.deepEqual([...new Set(docker.requests)], [requestFor(web)]); // it is selected
+});
+
+test("keeps the status of the selected container up to date", () => {
+    const { c64, docker } = start({ containers: ["web", "db"].map((name) => container(name)) });
+    const [web, db] = docker.containers;
+    web.Status = "Up 3 minutes";
+    db.Status = "Up 4 minutes";
+    c64.wait(0.6);
+    expectRows(c64, STATUS, "Up 3 minutes");
+    web.Status = "Up 4 minutes";
+    c64.wait(1.1);
+    expectRows(c64, STATUS, "Up 4 minutes");
+
+    c64.press(DOWN);
+    expectRows(c64, STATUS, "Up 2 days");
+    c64.wait(0.6);
+    expectRows(c64, STATUS, "Up 4 minutes");
+
+    Object.assign(db, { State: "exited", Status: "Exited (1) 1 second ago" });
+    c64.wait(1.1);
+    expectRows(c64, FIRST + 1, listRow("db", "exited"));
+    db.Status = "Exited (1) 2 seconds ago";
+    c64.wait(1.1);
+    expectRows(c64, STATUS, "Exited (1) 2 seconds ago");
+    expectTitle(c64, "Docker 10.0.0.10:2375", "1/2 up");
+
+    docker.containers.pop(); // it was removed
+    c64.wait(1.1);
+    expectRows(c64, FIRST + 1, "");
+    expectRows(c64, STATUS, "Up 4 minutes");
+    expectTitle(c64, "Docker 10.0.0.10:2375", "1/1 up");
+    expectMessage(c64, "");
 });
 
 test("does not flicker when it looks again at a container", () => {

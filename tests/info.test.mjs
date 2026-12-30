@@ -55,7 +55,7 @@ test("shows the details of a container", () => {
     assert.equal(c64.color(FIRST + 1, 1), WHITE);
 
     c64.press(STOP);
-    expectRows(c64, FIRST, " web                            running", "");
+    expectRows(c64, FIRST, "web                              running", "");
     expectRows(c64, 23, " S start/stop I info  R refresh  Q quit");
 });
 

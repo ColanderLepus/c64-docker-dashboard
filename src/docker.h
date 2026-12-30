@@ -14,7 +14,7 @@ enum {
     RUNNING,
     STARTING,
     UNHEALTHY,
-    PAUSED,
+    PAUSED, /* up to here, a container uses the CPU and memory */
     RESTARTING, /* up to here, a container can be stopped */
     EXITED,
     CREATED,
@@ -31,6 +31,10 @@ struct container {
     unsigned char state;
     char status[41]; /* the longest: "Up Less than a second (health: starting)" */
     char id[13];     /* the short form, as "docker ps" shows, but in ASCII */
+
+    char usage[11];            /* CPU and memory, e.g. "12.3% 310M", or "" if not known */
+    unsigned long cpu_time;    /* of the container so far, in 0.1 ms */
+    unsigned long system_time; /* of all CPUs, also when they had nothing to do, or 0 */
 };
 
 struct container_list {
@@ -54,9 +58,14 @@ unsigned char docker_set_address(const char *address);
    not complete then. */
 unsigned char docker_load(struct container_list *list);
 
-/* Fetches one container again. Returns 0, and leaves it as it was, if that failed
-   or if the container is gone. */
+/* Fetches one container again, except for its usage. Returns 0, and leaves it as it was,
+   if that failed or if the container is gone. */
 unsigned char docker_update(struct container *item);
+
+/* Measures what a container uses. The share of the CPU is that since the last time, so it
+   takes two calls. Returns 0 if that failed, or if the container is not up any more. Any
+   key stops it: then it returns 1, and nothing has changed. */
+unsigned char docker_usage(struct container *item);
 
 /* Does "start", "stop", "restart", "pause", "unpause", "kill" or "remove", and waits
    until it is done. Returns 0 if that failed. */

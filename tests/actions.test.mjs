@@ -118,16 +118,18 @@ test("notices that a container is healthy again after a pause", () => {
     expectRows(c64, FIRST, listRow("web", "unhealthy"), listRow("db", "running"));
     expectRows(c64, STATUS, "Up 2 days (unhealthy)");
     c64.wait(5);
-    expectRows(c64, FIRST, listRow("web", "unhealthy"));
+    expectRows(c64, FIRST, listRow("web", "unhealthy", " 5.0% 100M"));
 
     web.Status = "Up 2 days (healthy)";
     c64.wait(1.5);
-    expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "running"));
+    expectRows(c64, FIRST, listRow("web", "running", " 5.0% 100M"));
     expectRows(c64, STATUS, "Up 2 days (healthy)");
 
+    c64.press(DOWN); // or it is updated because it is selected
     docker.requests = [];
     c64.wait(3);
-    assert.deepEqual(docker.requests, []);
+    assert.ok(docker.requests.length > 0);
+    assert.ok(!docker.requests.join().includes(shortId(docker)));
 });
 
 test("kills a container", () => {
@@ -243,7 +245,7 @@ test("follows a container until its health check has passed", () => {
 
     docker.containers[0].Status = "Up 5 seconds (healthy)";
     c64.wait(1.5);
-    expectRows(c64, FIRST, listRow("web", "running"));
+    expectRows(c64, FIRST, listRow("web", "running", "      100M"));
     expectRows(c64, STATUS, "Up 5 seconds (healthy)");
 });
 

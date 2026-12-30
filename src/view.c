@@ -17,7 +17,7 @@ static unsigned char last_top(void) {
 }
 
 static void draw_title(const struct container *item, char page) {
-    static char position[12];
+    static char position[13];
 
     position[0] = 0;
     if (text_count) {
@@ -26,6 +26,7 @@ static void draw_title(const struct container *item, char page) {
         append_number(position, (text_count > TEXT_HEIGHT) ? top + TEXT_HEIGHT : text_count);
         strcat(position, "/");
         append_number(position, text_count);
+        strcat(position, " ");
     }
     show_title(page == 'l' ? " Logs " : " Info ", item->name, position);
 }

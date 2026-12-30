@@ -22,13 +22,14 @@
 #define KEY_F7 136
 #define KEY_UP 145
 
-/* To draw a row of the screen: line_start(), line_add() for each part, perhaps
-   line_right(), and line_end(). What does not fit is cut. This is faster than conio, and
-   does not flicker, because every character is written only once. */
+/* To draw a row of the screen: line_start(), line_add() or line_column() for each part,
+   perhaps line_right(), and line_end(). What does not fit is cut. This is faster than
+   conio, and does not flicker, because every character is written only once. */
 #define REVERSE 0x80
 void line_start(unsigned char row, unsigned char reverse); /* REVERSE or 0 */
 void line_add(const char *text);
-void line_right(unsigned char color, const char *text); /* at the right, with spaces around it */
+void line_column(const char *text, unsigned char next); /* up to the column of the next part */
+void line_right(unsigned char color, const char *text); /* at the right */
 void line_end(unsigned char color);
 
 void show_line(unsigned char row, unsigned char color, const char *text);

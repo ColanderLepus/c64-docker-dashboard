@@ -10,11 +10,14 @@ export class Docker {
         this.containers = containers; // newest first
         this.address = address;
         this.requests = []; // for example "POST /containers/0123456789ab/stop"
+        this.measured = []; // the names of the containers whose usage was requested
 
         this.statusAfterStart = "Up Less than a second";
         this.withHealthCheck = new Set(); // the containers that had one before a pause
         this.logs = []; // the lines of every container
         this.hasTerminal = false; // logs are sent as they are then
+        this.usage = {}; // by name, what differs from USAGE
+        this.isOld = false; // before version 29, the usage was sent in another order
 
         // What can go wrong, for the tests to set
         this.isUp = true;
@@ -56,13 +59,16 @@ export class Docker {
         const [, method, path] = text.match(/^([A-Z]+) (\S+) HTTP\/1\.0\r\n\r\n$/) ?? [];
         const [, id, what] = path?.match(/^\/containers\/([^/]+)(?:\/(.+))?$/) ?? [];
         if (!SHORT_ID.test(id)) throw new Error(`Sent the request ${JSON.stringify(text)}`);
-        this.requests.push(`${method} ${path}`);
+        const container = this.containers.find((other) => other.Id.startsWith(id));
+        const isMeasured = method === "GET" && what === "stats?stream=0&one-shot=1";
+        if (isMeasured) this.measured.push(container?.Names[0].slice(1));
+        else this.requests.push(`${method} ${path}`);
         if (this.isSilent) return null;
         if (this.hangsUp) return Buffer.alloc(0);
         if (this.refusal) return errorResponse(this.refusal.status, this.refusal.message);
 
-        const container = this.containers.find((other) => other.Id.startsWith(id));
         if (!container) return errorResponse("404 Not Found", `No such container: ${id}`);
+        if (isMeasured) return response("200 OK", this.measure(container));
         if (method === "POST") return this.act(container, what);
         if (method === "DELETE" && !what) return this.remove(container);
         if (method === "GET" && what === "logs?stdout=1&stderr=1&tail=100") {
@@ -131,6 +137,28 @@ export class Docker {
         return response("204 No Content");
     }
 
+    // What a container has used so far. Each time, a few more seconds have passed.
+    measure(container) {
+        const name = container.Names[0].slice(1);
+        const isUp = ["running", "paused"].includes(container.State);
+        const usage = { ...USAGE, ...this.usage[name] };
+        if (isUp) {
+            usage.time += usage.seconds * 1e9;
+            usage.cpuTime += (usage.seconds * 1e9 * usage.cpu) / 100;
+            this.usage[name] = usage;
+        }
+        const id = `"name":"/${name}","id":"${container.Id}"`;
+        const cpu = `"cpu_stats":${cpuJson(isUp && usage)}`;
+        const oldCpu = `"precpu_stats":${cpuJson(usage.isMeasuredTwice && usage)}`;
+        const memory = `"memory_stats":${memoryJson(isUp && usage)}`;
+        const read = '"read":"2026-12-30T18:00:00.123456789Z"';
+        const oldRead = '"preread":"0001-01-01T00:00:00Z"';
+        const parts = this.isOld
+            ? [read, oldRead, OTHER_USAGE, cpu, oldCpu, memory, id, NETWORKS]
+            : [id, '"os_type":"linux"', read, cpu, memory, NETWORKS, OTHER_USAGE, oldRead, oldCpu];
+        return `{${parts.join(",")}}\n`;
+    }
+
     // Without a terminal, each line is in a frame: its source, three zeros, and its length.
     // Docker cuts lines into parts of 16 KB.
     encodeLogs() {
@@ -148,6 +176,62 @@ export class Docker {
         });
         return Buffer.concat(frames);
     }
+}
+
+// The usage of a container, unless a test says something else
+const USAGE = {
+    cpu: 5, // percent of one CPU
+    cpus: 8, // in the server
+    memory: 100 * 1024 ** 2,
+    cache: 20 * 1024 ** 2, // more memory, which can be freed
+    seconds: 3, // between two measurements
+    time: 8640123456789012, // since the server was started, in nanoseconds
+    cpuTime: 123456789012345,
+};
+
+const NO_THROTTLING =
+    '"throttling_data":{"periods":0,"throttled_periods":0,"throttled_time":0}';
+const OTHER_USAGE =
+    '"pids_stats":{"current":27,"limit":38029},"blkio_stats":{"io_service_bytes_recursive":' +
+    '[{"major":259,"minor":0,"op":"read","value":81920},' +
+    '{"major":259,"minor":0,"op":"write","value":16384}],"io_serviced_recursive":null,' +
+    '"io_queue_recursive":null,"io_service_time_recursive":null,"io_wait_time_recursive":null,' +
+    '"io_merged_recursive":null,"io_time_recursive":null,"sectors_recursive":null},' +
+    '"num_procs":0,"storage_stats":{}';
+const NETWORKS =
+    '"networks":{"eth0":{"rx_bytes":1524366,"rx_packets":8413,"rx_errors":0,"rx_dropped":0,' +
+    '"tx_bytes":963210,"tx_packets":6127,"tx_errors":0,"tx_dropped":0}}';
+
+// Numbers in JSON can have more digits than JavaScript's can hold exactly.
+function cpuJson(usage) {
+    if (!usage) {
+        const none = '"total_usage":0,"usage_in_kernelmode":0,"usage_in_usermode":0';
+        return `{"cpu_usage":{${none}},${NO_THROTTLING}}`;
+    }
+    const total = BigInt(Math.round(usage.cpuTime));
+    const kernel = total / 3n;
+    const system = BigInt(Math.round(usage.time)) * BigInt(usage.cpus);
+    return (
+        `{"cpu_usage":{"total_usage":${total},"usage_in_kernelmode":${kernel},` +
+        `"usage_in_usermode":${total - kernel}},"system_cpu_usage":${system},` +
+        `"online_cpus":${usage.cpus},${NO_THROTTLING}}`
+    );
+}
+
+function memoryJson(usage) {
+    if (!usage || !usage.memory) return "{}";
+    const { memory, cache } = usage;
+    const stats = {
+        ...{ active_anon: 4096, active_file: 12288, anon: memory, anon_thp: 0, file: cache },
+        ...{ file_dirty: 0, file_mapped: 8192, file_writeback: 0, inactive_anon: memory },
+        ...{ inactive_file: cache, kernel_stack: 442368, pgactivate: 0, pgdeactivate: 0 },
+        ...{ pgfault: 48213, pglazyfree: 0, pglazyfreed: 0, pgmajfault: 12, pgrefill: 0 },
+        ...{ pgscan: 0, pgsteal: 0, shmem: 0, slab: 1893264, slab_reclaimable: 1204512 },
+        ...{ slab_unreclaimable: 688752, sock: 0, thp_collapse_alloc: 0, thp_fault_alloc: 0 },
+        ...{ unevictable: 0, workingset_activate: 0, workingset_nodereclaim: 0 },
+        ...{ workingset_refault: 0 },
+    };
+    return JSON.stringify({ usage: memory + cache, stats, limit: 33366855680 });
 }
 
 function response(status, body = "") {

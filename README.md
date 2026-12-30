@@ -1,8 +1,8 @@
 # dockman64
 
-A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers on your server, starts, stops, pauses and removes them, and shows their details and logs.
+A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers on your server with their CPU and memory use, starts, stops, pauses and removes them, and shows their details and logs.
 
-![dockman64 with demo data: a list of containers with their states, and the keys to start, stop and restart them](docs/screenshot.png)
+![dockman64 with demo data: a list of containers with their CPU and memory use and their states, and the keys to start, stop and restart them](docs/screenshot.png)
 
 The C64 talks directly to the Docker Engine API over your local network. There is no helper program to install on the server.
 
@@ -75,7 +75,9 @@ Stop, restart, kill and remove ask for confirmation first. Only a container that
 
 On the information and log pages, the cursor keys scroll, F1 and F7 go a page up or down, R loads the page again, and RUN/STOP goes back to the list, also while a log is still loading. Long log lines continue on the next row, and the last 200 rows are kept.
 
-The line below the list shows Docker's full status for the selected container. A container that is waiting for its first health check is shown as `starting`. Containers that are `starting` or `unhealthy` are checked again every second. After a pause, Docker calls a container unhealthy until its next health check. Other changes appear when you refresh the list. Doing something with a container updates only that one.
+For containers that are up, the list shows the CPU and memory use, counted like `docker stats` does: 100% is one CPU core. Those on the screen are measured one after another, as long as you don't press a key. The CPU use appears after the second measurement.
+
+The line below the list shows Docker's full status for the selected container, and is updated every second. A container that is waiting for its first health check is shown as `starting`. Containers that are `starting` or `unhealthy` are also checked again every second. After a pause, Docker calls a container unhealthy until its next health check. The list also notices when a container that it measures has stopped. Other changes appear when you refresh the list. Doing something with a container updates only that one.
 
 The list holds up to 64 containers.
 
@@ -94,7 +96,7 @@ It works for any program that shows text in the C64's own characters. It can't c
 The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, through its command interface at `$DF1C`-`$DF1F`. Two details shaped the code:
 
 - **The list is fetched four containers at a time.** The firmware accepts at most 16 KB and 1000 JSON values per response, and a dozen containers can already exceed that. If four are still too much, because of a lot of labels or ports, they are fetched one by one.
-- **Actions and logs use a plain TCP connection.** Docker answers actions such as stop without any content, and some firmware versions may wait for that content forever. Logs are not JSON, and can be longer than 16 KB.
+- **Actions, logs and measurements use a plain TCP connection.** Docker answers actions such as stop without any content, and some firmware versions may wait for that content forever. Logs are not JSON, and can be longer than 16 KB. Docker's CPU counters are too large for the firmware's JSON numbers.
 
 | File | Contents |
 | --- | --- |

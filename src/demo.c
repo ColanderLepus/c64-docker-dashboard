@@ -8,18 +8,19 @@ static const struct {
     const char *name;
     unsigned char state;
     const char *status;
+    const char *usage;
     const char *image;
 } demo_containers[] = {
-    {"node-frontend", RUNNING, "Up 4 minutes (healthy)", "node:24"},
-    {"python-api", UNHEALTHY, "Up 4 minutes (unhealthy)", "python:3.14"},
-    {"alpine-backup", EXITED, "Exited (0) 6 hours ago", "alpine"},
-    {"nginx-proxy", RUNNING, "Up 3 days (healthy)", "nginx"},
-    {"redis-cache", RUNNING, "Up 3 days", "redis"},
-    {"memcached-sessions", RUNNING, "Up 3 days", "memcached"},
-    {"busybox-cron", RESTARTING, "Restarting (1) 8 seconds ago", "busybox"},
-    {"postgres-main", RUNNING, "Up 12 days (healthy)", "postgres:18"},
-    {"mysql-wordpress", RUNNING, "Up 12 days", "mysql:9"},
-    {"ubuntu-dev", PAUSED, "Up 2 weeks (Paused)", "ubuntu:26.04"},
+    {"node-frontend", RUNNING, "Up 4 minutes (healthy)", "12.4% 186M", "node:24"},
+    {"python-api", UNHEALTHY, "Up 4 minutes (unhealthy)", "97.1% 412M", "python:3.14"},
+    {"alpine-backup", EXITED, "Exited (0) 6 hours ago", " 3.2% 8.2M", "alpine"},
+    {"nginx-proxy", RUNNING, "Up 3 days (healthy)", " 0.6%  14M", "nginx"},
+    {"redis-cache", RUNNING, "Up 3 days", " 1.8%  38M", "redis"},
+    {"memcached-sessions", RUNNING, "Up 3 days", " 0.2%  67M", "memcached"},
+    {"busybox-cron", RESTARTING, "Restarting (1) 8 seconds ago", " 0.1% 1.1M", "busybox"},
+    {"postgres-main", RUNNING, "Up 12 days (healthy)", " 8.3% 1.4G", "postgres:18"},
+    {"mysql-wordpress", RUNNING, "Up 12 days", " 4.1% 523M", "mysql:9"},
+    {"ubuntu-dev", PAUSED, "Up 2 weeks (Paused)", " 0.0%  92M", "ubuntu:26.04"},
 };
 
 void demo_load(struct container_list *list) {
@@ -30,6 +31,7 @@ void demo_load(struct container_list *list) {
         strcpy(item->name, demo_containers[i].name);
         item->state = demo_containers[i].state;
         strcpy(item->status, demo_containers[i].status);
+        strcpy(item->usage, demo_containers[i].usage);
         ++item;
     }
     list->count = i;
@@ -45,6 +47,7 @@ void demo_act(struct container *item, const char *action) {
     } else if (strcmp(action, "pause") == 0) {
         item->state = PAUSED;
         strcpy(item->status, "Up 5 minutes (Paused)");
+        memcpy(item->usage, " 0.0%", 5);
     } else {
         item->state = RUNNING;
         strcpy(item->status, "Up 1 second");

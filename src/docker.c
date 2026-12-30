@@ -5,6 +5,8 @@
  */
 #include "docker.h"
 
+#include <conio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -63,6 +65,7 @@ static unsigned int port;
 static unsigned char body;      /* handle of the last JSON response */
 static unsigned char socket;    /* handle of the last connection */
 static unsigned char connected; /* that connection is still open */
+static unsigned char any_key;   /* does any key stop waiting for an answer, or only RUN/STOP? */
 static char last_id[ID_LENGTH + 1];
 static char digits[6];
 
@@ -237,6 +240,11 @@ static void read_container(unsigned char index, struct container *item) {
     item->state = state;
 }
 
+static void forget_usage(struct container *item) {
+    item->usage[0] = 0;
+    item->system_time = 0;
+}
+
 unsigned char docker_load(struct container_list *list) {
     struct container *item = list->items;
     unsigned char i, size;
@@ -264,6 +272,7 @@ unsigned char docker_load(struct container_list *list) {
             memcpy(item->id, last_id, sizeof(item->id) - 1);
             item->id[sizeof(item->id) - 1] = 0;
             read_container(i, item);
+            forget_usage(item);
             ++item;
             ++list->count;
         }
@@ -289,8 +298,8 @@ unsigned char docker_update(struct container *item) {
     if (!get_container(item)) return 0;
     read_container(0, &fresh);
     if (uci_timed_out) return fail(uci_status, "press r to try again");
-    memcpy(fresh.id, item->id, sizeof(fresh.id));
-    *item = fresh;
+    memcpy(item, &fresh, offsetof(struct container, id));
+    if (item->state > PAUSED) forget_usage(item);
     return 1;
 }
 
@@ -449,9 +458,10 @@ unsigned char docker_info(const struct container *item) {
 }
 
 /*
- * Actions and logs use a plain TCP connection. Docker answers actions with "204 No
- * Content", and the HTTP target of some firmware versions waits forever for the
- * content. Logs are not JSON, and can be longer than that target accepts.
+ * The rest uses a plain TCP connection. Docker answers actions with "204 No Content", and
+ * the HTTP target of some firmware versions waits forever for the content. Logs are not
+ * JSON, and can be longer than that target accepts. The usage has numbers that are too big
+ * for it.
  */
 
 /* Waits for a block of the answer, which follows its 2-byte length in
@@ -461,7 +471,7 @@ static unsigned char read_block(void) {
     unsigned int start = (unsigned int)clock();
 
     do {
-        if (STOP_PRESSED) {
+        if (STOP_PRESSED || (any_key && kbhit())) {
             strcpy(uci_status, "stopped waiting");
             return 0;
         }
@@ -639,4 +649,149 @@ unsigned char docker_logs(const struct container *item) {
     fail(uci_status, "press r to try again");
     close_connection();
     return 0;
+}
+
+/* The numbers in the answer about the usage, in the order in which they come. There may be
+   more with the same names after them: those of an earlier measurement. */
+enum {
+    CPU_TIME,
+    SYSTEM_TIME,
+    CPU_COUNT,
+    MEMORY,
+    CACHE, /* the part of the memory that "docker stats" does not count either */
+    FIELD_COUNT
+};
+static const char *const field_names[] = {
+    "\"total_usage\":", "\"system_cpu_usage\":", "\"online_cpus\":",
+    "\"usage\":",       "\"inactive_file\":",
+};
+/* The numbers have up to 20 digits. Leaving out the last ones turns nanoseconds into
+   units of 0.1 ms, and bytes into KB. What is still too big for a long loses its highest
+   bits, which does not change the difference between two measurements. */
+static const unsigned char unused_digits[] = {5, 5, 0, 3, 3};
+
+static unsigned long fields[FIELD_COUNT];
+static char number[21];
+static unsigned char number_length;
+
+static unsigned long number_field(unsigned char unused) {
+    if (number_length <= unused) return 0;
+    number[number_length - unused] = 0;
+    return atol(number);
+}
+
+/* Reads the numbers from the answer, of which the first block was read. Those that are not
+   there are 0. Returns 0 if the answer stopped halfway. */
+static unsigned char read_fields(unsigned char len) {
+    const char *name = field_names[0];
+    unsigned char field = 0;
+    unsigned char matched = 0;  /* characters of the name */
+    unsigned char wanted = '"'; /* the next one, in ASCII, or 0 in the number after it */
+    unsigned char i, c;
+
+    memset(fields, 0, sizeof(fields));
+    for (; len; len = read_block()) {
+        for (i = 2; i != uci_reply_len; ++i) {
+            c = uci_reply[i];
+            if (c != wanted) {
+                if (!matched) continue; /* mostly */
+                if (!wanted) {
+                    if (c >= '0' && c <= '9') {
+                        if (number_length != sizeof(number) - 1) number[number_length++] = c;
+                        continue;
+                    }
+                    fields[field] = number_field(unused_digits[field]);
+                    if (++field == FIELD_COUNT) return 1;
+                    name = field_names[field];
+                }
+                matched = 0;
+                wanted = '"';
+                continue;
+            }
+            ++matched;
+            wanted = name[matched];
+            TO_ASCII(wanted)
+            number_length = 0;
+        }
+    }
+    return !connected;
+}
+
+/* Writes a number that ends before the given place. Returns where it starts. */
+static char *put_number(char *end, unsigned int value) {
+    do {
+        *--end = '0' + value % 10;
+        value /= 10;
+    } while (value);
+    return end;
+}
+
+/* The share of one CPU, like "docker stats": it can be more than 100%. Up to 5 characters,
+   e.g. "12.3%" or "250%". */
+static void put_cpu(struct container *item) {
+    unsigned long used = fields[CPU_TIME] - item->cpu_time;
+    unsigned long elapsed = fields[SYSTEM_TIME] - item->system_time;
+    char *end = item->usage + 5;
+
+    /* The time of the container starts again when the container does. */
+    if (!item->system_time || fields[CPU_TIME] < item->cpu_time) return;
+    if (fields[CPU_COUNT]) elapsed /= fields[CPU_COUNT];
+    while (elapsed > 10000) { /* or the numbers below get too big */
+        elapsed >>= 1;
+        used >>= 1;
+    }
+    if (!elapsed) return;
+    used = (used * 1000 + elapsed / 2) / elapsed; /* tenths of a percent */
+    *--end = '%';
+    if (used < 1000) {
+        end = put_number(end, (unsigned int)used % 10);
+        *--end = '.';
+    }
+    used /= 10;
+    put_number(end, used > 9999 ? 9999 : (unsigned int)used);
+}
+
+/* Up to 4 characters, e.g. "1.2G" or "310M". */
+static void put_memory(struct container *item) {
+    static const char units[] = "KMGT";
+    unsigned long value = fields[MEMORY];
+    unsigned char unit = 0;
+    unsigned int rest = 0;
+    char *end = item->usage + sizeof(item->usage) - 1;
+
+    if (!value) return; /* some servers do not measure it */
+    if (fields[CACHE] < value) value -= fields[CACHE];
+    value -= value * 3 / 128; /* from 1000 to 1024 bytes */
+    while (value >= 1000) {
+        rest = (unsigned int)value & 1023;
+        value >>= 10;
+        ++unit;
+    }
+    *--end = units[unit];
+    if (unit && value < 10) {
+        end = put_number(end, rest * 10 / 1024);
+        *--end = '.';
+    }
+    put_number(end, (unsigned int)value);
+}
+
+unsigned char docker_usage(struct container *item) {
+    unsigned char len, done;
+
+    if (!open_connection()) return 0;
+    any_key = 1;
+    len = send_request("GET", item, "stats?stream=0&one-shot=1");
+    done = len && read_fields(len);
+    any_key = 0;
+    close_connection();
+    if (kbhit()) return 1;
+    if (!done || !fields[SYSTEM_TIME]) return 0; /* Docker does not know it if it is not up */
+
+    memset(item->usage, ' ', sizeof(item->usage) - 1);
+    item->usage[sizeof(item->usage) - 1] = 0;
+    put_cpu(item);
+    put_memory(item);
+    item->cpu_time = fields[CPU_TIME];
+    item->system_time = fields[SYSTEM_TIME];
+    return 1;
 }

@@ -7,7 +7,7 @@ import { expectMessage, expectRows, expectTitle, listRow, start } from "./setup.
 test("shows made-up containers without a command interface", () => {
     const { c64 } = start({ ultimate: null });
     expectTitle(c64, "Docker demo data", "7/10 up");
-    expectRows(c64, FIRST, listRow("node-frontend", "running"));
+    expectRows(c64, FIRST, listRow("node-frontend", "running", "12.4% 186M"));
     expectMessage(c64, "no command interface: this is demo data");
 
     c64.press("r");
@@ -37,20 +37,20 @@ test("starts and stops them", () => {
     expectRows(c64, FIRST, listRow("node-frontend", "exited"));
     c64.press("s");
     expectTitle(c64, "Docker demo data", "7/10 up");
-    expectRows(c64, FIRST, listRow("node-frontend", "running"));
+    expectRows(c64, FIRST, listRow("node-frontend", "running", "12.4% 186M"));
 });
 
 test("pauses, resumes, kills and removes them", () => {
     const { c64 } = start({ ultimate: null });
-    for (const [keys, state] of [
-        ["mp", "paused"],
-        ["mp", "running"],
+    for (const [keys, state, usage] of [
+        ["mp", "paused", " 0.0% 186M"],
+        ["mp", "running", " 0.0% 186M"],
         ["mky", "exited"],
     ]) {
         for (const key of keys) c64.press(key);
-        expectRows(c64, FIRST, listRow("node-frontend", state));
+        expectRows(c64, FIRST, listRow("node-frontend", state, usage));
     }
     for (const key of "mdy") c64.press(key);
     expectTitle(c64, "Docker demo data", "6/9 up");
-    expectRows(c64, FIRST, listRow("python-api", "unhealthy"));
+    expectRows(c64, FIRST, listRow("python-api", "unhealthy", "97.1% 412M"));
 });
