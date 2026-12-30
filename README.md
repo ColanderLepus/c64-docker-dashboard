@@ -10,7 +10,7 @@ The C64 talks directly to the Docker Engine API over your local network. There i
 
 - A Commodore 64 Ultimate with firmware 1.2 or later. Tested with 1.2.1. Other Ultimate products need firmware 3.15 or later and are untested.
 - A Docker server whose [API is available over TCP](https://docs.docker.com/engine/daemon/remote-access/) to the C64, without TLS.
-- [cc65](https://cc65.github.io/) to build the program, because the server's address is compiled in.
+- [cc65](https://cc65.github.io/) to build the program.
 
 ## Set up the C64
 
@@ -21,13 +21,21 @@ In the Ultimate's settings, enable:
 
 ## Build and run
 
-Set `DOCKER_ADDRESS` and `DOCKER_PORT` in [src/docker.h](src/docker.h) to match your server, then build:
-
 ```bash
-cl65 -t c64 -o dockman64.prg src/main.c src/docker.c src/demo.c src/uci.c
+cl65 -t c64 -o dockman64.prg src/main.c src/config.c src/docker.c src/demo.c src/uci.c
 ```
 
-Copy `dockman64.prg` to a USB stick and run it from the Ultimate's file browser, or send it over the network with [Node.js](https://nodejs.org/) 18 or later:
+Put the program on a disk image, for example with `c1541` from the VICE emulator:
+
+```bash
+c1541 -format dockman64,64 d64 dockman64.d64 -write dockman64.prg dockman64
+```
+
+Mount the image on the Ultimate and start the program from it. The first time, it asks for the address of your Docker server and saves it in `dockman64.cfg` on the same disk. Each disk can have its own server.
+
+A program that is started directly from a USB folder can't save the address, because the firmware doesn't tell it which folder it is in.
+
+You can also send the program over the network with [Node.js](https://nodejs.org/) 18 or later. It then uses the disk in drive 8 for the address.
 
 ```bash
 node tools/run-on-c64u.mjs 10.0.0.64 dockman64.prg
@@ -52,6 +60,7 @@ In the VICE emulator, which has no command interface, the program shows made-up 
 | S | Start the container, or stop it if it is up |
 | T | Restart the container |
 | R | Refresh the list |
+| A | Change the address of the Docker server |
 | Q | Quit |
 
 Stop and restart ask for confirmation first.
@@ -80,6 +89,7 @@ The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, 
 | File | Contents |
 | --- | --- |
 | [src/main.c](src/main.c) | Screen and keys |
+| [src/config.c](src/config.c) | The server's address, on disk |
 | [src/docker.c](src/docker.c) | Requests to Docker |
 | [src/uci.c](src/uci.c) | Access to the Ultimate's command interface |
 | [src/demo.c](src/demo.c) | Made-up containers for VICE |

@@ -6,10 +6,12 @@
  */
 #include <c64.h>
 #include <conio.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
+#include "config.h"
 #include "docker.h"
 #include "uci.h"
 
@@ -21,12 +23,20 @@
 #define LINE_ROW 19
 #define STATUS_ROW 20
 #define MESSAGE_ROW 21 /* and the one below */
-#define KEYS_ROW 24
+#define KEYS_ROW 23    /* and the one below */
+
+/* The screen to change the address */
+#define PROMPT_ROW 3
+#define INPUT_ROW 5
+#define HELP_ROW 7
 
 /* How often to look again at containers that are starting */
 #define UPDATE_SECONDS 5
 
+#define KEY_STOP 3
+#define KEY_RETURN 13
 #define KEY_DOWN 17
+#define KEY_DELETE 20
 #define KEY_UP 145
 
 /* A refresh fills the list that is not shown, so that a failed one leaves the
@@ -63,6 +73,13 @@ static void show_message(unsigned char color, const char *text, const char *hint
     show_line(MESSAGE_ROW + 1, COLOR_YELLOW, hint);
 }
 
+static void draw_keys(const char *first, const char *second) {
+    revers(1);
+    show_line(KEYS_ROW, COLOR_LIGHTBLUE, first);
+    show_line(KEYS_ROW + 1, COLOR_LIGHTBLUE, second);
+    revers(0);
+}
+
 /* What the list says about a container. Docker calls it "running" even while its
    health check has not passed yet, or fails. */
 static const char *state_text(const struct container *item) {
@@ -91,9 +108,10 @@ static void draw_title(void) {
 
     revers(1);
     textcolor(COLOR_LIGHTBLUE);
-    cputsxy(0, TITLE_ROW, demo ? " Docker demo data" : " Docker " DOCKER_HOST);
+    gotoxy(0, TITLE_ROW);
+    cprintf(" Docker %.22s", demo ? "demo data" : docker_address); /* what fits */
     sprintf(count, "%u/%u up", running, shown->count);
-    put_right(COLOR_LIGHTBLUE, outdated ? "not updated" : count);
+    put_right(COLOR_LIGHTBLUE, outdated ? "outdated" : count);
     revers(0);
 }
 
@@ -241,15 +259,79 @@ static void act(const char *action, const char *state) {
     refresh();
 }
 
+/* Draws everything around the list. */
 static void draw_screen(void) {
-    bordercolor(COLOR_BLACK);
-    bgcolor(COLOR_BLACK);
     clrscr();
+    draw_title();
     textcolor(COLOR_LIGHTBLUE);
     chlinexy(0, LINE_ROW, SCREEN_WIDTH);
+    draw_keys(" S start/stop   T restart   R refresh", " A address      Q quit");
+}
+
+/* Lets the user type the address. Returns 0 if they cancelled. */
+static unsigned char edit_address(void) {
+    static char text[ADDRESS_SIZE];
+    unsigned char length;
+    char key;
+
+    strcpy(text, docker_address);
+    length = strlen(text);
+
+    clrscr();
     revers(1);
-    show_line(KEYS_ROW, COLOR_LIGHTBLUE, "S start/stop T restart R refresh Q quit");
+    show_line(TITLE_ROW, COLOR_LIGHTBLUE, " dockman64");
     revers(0);
+    show_line(PROMPT_ROW, COLOR_WHITE, " Address of the Docker server:");
+    show_line(HELP_ROW, COLOR_LIGHTBLUE, " For example 10.0.0.10:2375");
+    show_line(HELP_ROW + 1, COLOR_LIGHTBLUE, " Without a port, 2375 is used.");
+    draw_keys(" RETURN save", " RUN/STOP cancel");
+
+    for (;;) {
+        textcolor(COLOR_LIGHTGREEN);
+        cputsxy(1, INPUT_ROW, text);
+        clear_to(SCREEN_WIDTH);
+        gotoxy(1 + length, INPUT_ROW);
+        cursor(1);
+        key = cgetc();
+        cursor(0);
+
+        if (key == KEY_STOP) return 0;
+        if (key == KEY_RETURN) {
+            if (docker_set_address(text)) return 1;
+            show_message(COLOR_LIGHTRED, "this is not a valid address", "");
+        } else if (key == KEY_DELETE) {
+            if (length) text[--length] = 0;
+        } else if (length < ADDRESS_SIZE - 1 && (isalnum(key) || strchr(".:-", key))) {
+            text[length++] = key;
+            text[length] = 0;
+        }
+    }
+}
+
+/* Asks for the address, saves it, and shows the containers there. Returns 0 if
+   the user cancelled. */
+static unsigned char change_address(void) {
+    unsigned char saved;
+
+    if (!edit_address()) return 0;
+    show_message(COLOR_LIGHTBLUE, "saving...", "");
+    saved = config_save(docker_address);
+
+    shown->count = 0; /* these are on the old server */
+    selected = 0;
+    top = 0;
+    draw_screen();
+    refresh();
+    if (!saved && !outdated) {
+        show_message(COLOR_YELLOW, "the address was not saved:", config_error);
+    }
+    return 1;
+}
+
+static unsigned char load_address(void) {
+    static char text[ADDRESS_SIZE];
+
+    return config_load(text, sizeof(text)) && docker_set_address(text);
 }
 
 /* Waits for a key, and keeps an eye on starting containers meanwhile. */
@@ -266,10 +348,18 @@ static char wait_key(void) {
 }
 
 int main(void) {
+    bordercolor(COLOR_BLACK);
+    bgcolor(COLOR_BLACK);
+    clrscr();
+
     demo = !uci_present();
-    draw_screen();
-    draw_title();
-    refresh();
+    if (demo || load_address()) {
+        draw_screen();
+        refresh();
+    } else if (!change_address()) {
+        clrscr();
+        return 0;
+    }
 
     for (;;) {
         switch (wait_key()) {
@@ -292,6 +382,12 @@ int main(void) {
                 break;
             case 'r':
                 refresh();
+                break;
+            case 'a':
+                if (!demo && !change_address()) {
+                    draw_screen();
+                    draw_list();
+                }
                 break;
             case 'q':
                 clrscr();

@@ -2,12 +2,9 @@
 #ifndef DOCKER_H
 #define DOCKER_H
 
-#define DOCKER_ADDRESS "10.0.0.10"
-#define DOCKER_PORT 2375
-
-#define TO_TEXT(value) #value
-#define NUMBER_TEXT(macro) TO_TEXT(macro)
-#define DOCKER_HOST DOCKER_ADDRESS ":" NUMBER_TEXT(DOCKER_PORT)
+#define DEFAULT_PORT 2375
+#define HOST_LENGTH 32
+#define ADDRESS_SIZE (HOST_LENGTH + 7) /* with ":65535" */
 
 #define MAX_CONTAINERS 64
 
@@ -28,6 +25,12 @@ struct container_list {
 /* Why the last call failed, and what to do about it. */
 extern char docker_error[40];
 extern const char *docker_hint;
+
+/* The server, as "10.0.0.10:2375". */
+extern char docker_address[ADDRESS_SIZE];
+
+/* Sets the server. The port may be left out. Returns 0 if this can't be an address. */
+unsigned char docker_set_address(const char *address);
 
 /* Fetches all containers, newest first. Returns 0 if that failed; the list is
    not complete then. */

@@ -4,6 +4,7 @@
     "toolkit": "cc65",
     "sources": [
         "src/main.c",
+        "src/config.c",
         "src/docker.c",
         "src/demo.c",
         "src/uci.c"

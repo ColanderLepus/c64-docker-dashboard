@@ -1,5 +1,6 @@
 # git ignores
 *~
 build
+*.d64
 .vscode/c_cpp_properties.json
 .vscode/settings.json

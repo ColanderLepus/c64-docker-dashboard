@@ -5,6 +5,8 @@
  */
 #include "docker.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -13,6 +15,7 @@
 /* The firmware accepts at most 16 KB and 1000 JSON values per response, which
    is not enough for a dozen containers, so the list is fetched in pages. */
 #define PAGE_SIZE 4
+#define PAGE_SIZE_TEXT "4"
 
 #define TARGET_HTTP 0x06
 #define HTTP_IDENTIFY 0x01
@@ -36,12 +39,16 @@
 
 #define ID_LENGTH 64 /* of a full container ID; Docker does not page by short IDs */
 
+char docker_address[ADDRESS_SIZE];
 char docker_error[40];
 const char *docker_hint;
 
+static char host[HOST_LENGTH + 1];
+static unsigned int port;
+
 static unsigned char body;   /* handle of the last JSON response */
 static unsigned char socket; /* handle of the connection for an action */
-static char url[160];
+static char url[176];
 static char path[24];
 static char last_id[ID_LENGTH + 1];
 
@@ -49,6 +56,24 @@ static unsigned char fail(const char *reason, const char *hint) {
     strcpy(docker_error, reason);
     docker_hint = hint;
     return 0;
+}
+
+unsigned char docker_set_address(const char *address) {
+    const char *colon = strchr(address, ':');
+    unsigned char length = colon ? colon - address : strlen(address);
+    unsigned long number = DEFAULT_PORT;
+    char *end;
+
+    if (length == 0 || length > HOST_LENGTH) return 0;
+    if (colon) {
+        number = strtoul(colon + 1, &end, 10);
+        if (*end || number == 0 || number > 65535UL) return 0;
+    }
+    memcpy(host, address, length);
+    host[length] = 0;
+    port = (unsigned int)number;
+    sprintf(docker_address, "%s:%u", host, port);
+    return 1;
 }
 
 /* GETs url[] and leaves the parsed response in "body", replacing the previous
@@ -103,7 +128,7 @@ static unsigned char query_field(unsigned char index, const char *field, char *t
 
 /* GETs url[], which asks for containers. */
 static unsigned char get_containers(void) {
-    if (!http_get()) return fail(uci_status, "check address, firewall and docker");
+    if (!http_get()) return fail(uci_status, "press a to change the address");
 
     /* Docker reports errors this way */
     if (query_string("message", docker_error, sizeof(docker_error))) {
@@ -115,7 +140,8 @@ static unsigned char get_containers(void) {
 
 /* GETs the page after the container last_id[], or the first page. */
 static unsigned char get_page(void) {
-    strcpy(url, DOCKER_HOST "/containers/json?limit=" NUMBER_TEXT(PAGE_SIZE));
+    strcpy(url, docker_address);
+    strcat(url, "/containers/json?limit=" PAGE_SIZE_TEXT);
     if (last_id[0]) {
         /* filters={"before":["<id>"]} */
         strcat(url, "&filters=%7B%22before%22%3A%5B%22");
@@ -171,7 +197,8 @@ unsigned char docker_update(struct container *item) {
 
     if (!uci_reset()) return fail(uci_status, "try a power cycle");
     /* filters={"id":["<id>"]} */
-    strcpy(url, DOCKER_HOST "/containers/json?all=1&filters=%7B%22id%22%3A%5B%22");
+    strcpy(url, docker_address);
+    strcat(url, "/containers/json?all=1&filters=%7B%22id%22%3A%5B%22");
     strcat(url, item->id);
     strcat(url, "%22%5D%7D");
     if (!get_containers()) return 0;
@@ -239,12 +266,12 @@ unsigned char docker_act(const struct container *item, const char *action) {
     if (!uci_reset()) return fail(uci_status, "try a power cycle");
 
     uci_begin(TARGET_NETWORK, NET_OPEN_TCP);
-    uci_byte(DOCKER_PORT & 0xFF);
-    uci_byte(DOCKER_PORT >> 8);
-    uci_text(DOCKER_ADDRESS);
+    uci_byte(port & 0xFF);
+    uci_byte(port >> 8);
+    uci_text(host);
     uci_byte(0);
     if (!uci_run() || uci_reply_len != 1) {
-        return fail(uci_status, "check address, firewall and docker");
+        return fail(uci_status, "press a to change the address");
     }
     socket = uci_reply[0];
 
