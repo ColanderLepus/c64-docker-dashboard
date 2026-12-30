@@ -34,6 +34,9 @@ export class Ultimate {
         this.hasHttp = true; // older firmware has no HTTP target
         this.hangsAt = Infinity; // the number of the first command without an answer
         this.isSlow = false; // is data from the network late now and then?
+        this.losesConnections = false; // instead of receiving anything
+        this.maxRead = Infinity; // bytes that arrive at a time
+        this.hasInterrupt = false; // for the C64, which does not handle it
 
         this.commands = 0; // so far
         this.refusedJson = 0; // responses that were too big
@@ -63,7 +66,7 @@ export class Ultimate {
     read(address) {
         switch (address) {
             case ID:
-                return 0xc9;
+                return this.hasInterrupt ? 0x49 : 0xc9;
             case STATE:
                 if (this.state === BUSY && !this.isHanging) this.showBlock();
                 return (
@@ -173,7 +176,7 @@ export class Ultimate {
             return [[], "400 NO VALID JSON"];
         }
         const response = this.addHandle(this.requests, "a response");
-        return [[response, this.addHandle(this.bodies, json)], "200 OK"];
+        return [[response, this.addHandle(this.bodies, json)], this.docker.status];
     }
 
     runNetwork(code, parameters) {
@@ -215,14 +218,15 @@ export class Ultimate {
     // firmware closes its side of the connection too.
     readSocket(size) {
         ++this.reads;
+        if (this.losesConnections) return [NOTHING_YET, "02,NO DATA: 104"];
         const { unread } = this.connection;
         if (!unread || (this.isSlow && this.reads % 2)) return [NOTHING_YET, "02,NO DATA: 11"];
         if (!unread.length) {
             this.connection = null;
             return [[0, 0], "01,CONNECTION CLOSED BY HOST"];
         }
-        const part = unread.subarray(0, size);
-        this.connection.unread = unread.subarray(size);
+        const part = unread.subarray(0, Math.min(size, this.maxRead));
+        this.connection.unread = unread.subarray(part.length);
         return [[part.length & 0xff, part.length >> 8, ...part], "00,OK"];
     }
 }

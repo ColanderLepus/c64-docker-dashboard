@@ -31,7 +31,7 @@ A program that is started directly from a USB folder can't save the address, bec
 To build the program yourself, you need [cc65](https://cc65.github.io/):
 
 ```bash
-cl65 -t c64 -Osr -Cl -o dockman64.prg src/main.c src/config.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
+cl65 -t c64 -C src/memory.cfg -Osr -Cl -o dockman64.prg src/main.c src/address.c src/config.c src/docker.c src/docker_tcp.c src/line.s src/number.s src/screen.c src/text.c src/uci.s src/view.c
 ```
 
 Optionally, pack the program with [Exomizer](https://bitbucket.org/magli143/exomizer), so that it loads faster from a disk. It unpacks itself when it starts:
@@ -92,18 +92,25 @@ The list holds up to 64 containers.
 
 The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, through its command interface at `$DF1C`-`$DF1F`. Two details shaped the code:
 
-- **The list is fetched four containers at a time.** The firmware accepts at most 16 KB and 1000 JSON values per response, and a dozen containers can already exceed that. If four are still too much, because of a lot of labels or ports, they are fetched one by one.
+- **The list is fetched four containers at a time.** The firmware accepts at most 16 KB and 1000 JSON values per response, and a dozen containers can already exceed that. If four are still too much, because of a lot of labels or ports, they are fetched one by one. A single container that is too much, for example because it publishes more than about 50 ports, makes the list fail.
 - **Actions, logs and measurements use a plain TCP connection.** Docker answers actions such as stop without any content, and some firmware versions may wait for that content forever. Logs are not JSON, and can be longer than 16 KB. Docker's CPU counters are too large for the firmware's JSON numbers.
+
+The program is written in C. The parts that run most often are in assembly, which makes them smaller and faster.
 
 | File | Contents |
 | --- | --- |
-| [src/main.c](src/main.c) | The list of containers, and the address |
+| [src/main.c](src/main.c) | The list of containers |
+| [src/address.c](src/address.c) | The screen to change the server's address |
 | [src/view.c](src/view.c) | The information and log pages |
 | [src/text.c](src/text.c) | Breaks long text into rows for those pages |
-| [src/screen.c](src/screen.c) | What all screens are drawn with |
+| [src/screen.c](src/screen.c) | What all screens have in common |
+| [src/line.s](src/line.s) | Draws a row of the screen |
 | [src/config.c](src/config.c) | The server's address, on disk |
-| [src/docker.c](src/docker.c) | Requests to Docker |
-| [src/uci.c](src/uci.c) | Access to the Ultimate's command interface |
+| [src/docker.c](src/docker.c) | The list and the details of containers, through the firmware's HTTP client |
+| [src/docker_tcp.c](src/docker_tcp.c) | Actions, logs and measurements, over a plain TCP connection |
+| [src/number.s](src/number.s) | Turns numbers into text, and back |
+| [src/uci.s](src/uci.s) | Access to the Ultimate's command interface |
+| [src/memory.cfg](src/memory.cfg) | Where everything goes in the C64's memory |
 | [tools/run-on-c64u.mjs](tools/run-on-c64u.mjs) | Sends a program to the C64 and runs it |
 | [tests](tests) | The tests, and the simulated C64, Ultimate and Docker server |
 

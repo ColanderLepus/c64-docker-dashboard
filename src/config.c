@@ -4,7 +4,14 @@
 #include <device.h>
 #include <string.h>
 
+/* What the drive gets is in PETSCII. */
+#include <cbm_petscii_charmap.h>
 #define FILE_NAME "dockman64.cfg"
+static const char to_read[] = FILE_NAME ",s,r";
+static const char to_write[] = FILE_NAME ",s,w";
+static const char to_delete[] = "s0:" FILE_NAME;
+#include <ascii_charmap.h>
+
 #define FIRST_DRIVE 8
 
 /* Logical file numbers, also used as the channels of the drive */
@@ -25,7 +32,7 @@ static unsigned char open_file(unsigned char file, const char *name) {
 
 /* Cuts the text at the end of its first line. */
 static void cut_line(char *text) {
-    text = strchr(text, '\n');
+    text = strchr(text, '\r');
     if (text) *text = 0;
 }
 
@@ -39,14 +46,16 @@ static unsigned char drive_ok(void) {
     }
     config_error[length] = 0;
     cut_line(config_error);
-    if (memcmp(config_error, "74", 2) == 0) strcpy(config_error, "there is no disk in the drive");
+    if (config_error[0] == '7' && config_error[1] == '4') {
+        strcpy(config_error, "there is no disk in the drive");
+    }
     return config_error[0] == '0';
 }
 
 unsigned char config_load(char *text, unsigned char size) {
     int length = 0;
 
-    if (open_file(COMMAND_FILE, "") && open_file(DATA_FILE, FILE_NAME ",s,r") && drive_ok()) {
+    if (open_file(COMMAND_FILE, "") && open_file(DATA_FILE, to_read) && drive_ok()) {
         length = cbm_read(DATA_FILE, text, size - 1);
     }
     cbm_close(DATA_FILE);
@@ -62,10 +71,10 @@ unsigned char config_save(const char *text) {
     unsigned char saved = 0;
 
     /* Drives do not overwrite a file, so delete the old one first. */
-    if (open_file(COMMAND_FILE, "s0:" FILE_NAME) && drive_ok() &&
-        open_file(DATA_FILE, FILE_NAME ",s,w") && drive_ok()) {
+    if (open_file(COMMAND_FILE, to_delete) && drive_ok() && open_file(DATA_FILE, to_write) &&
+        drive_ok()) {
         cbm_write(DATA_FILE, text, strlen(text));
-        cbm_write(DATA_FILE, "\n", 1);
+        cbm_write(DATA_FILE, "\r", 1);
         cbm_close(DATA_FILE);
         saved = drive_ok();
     }

@@ -18,6 +18,7 @@ export class Docker {
         this.hasTerminal = false; // logs are sent as they are then
         this.usage = {}; // by name, what differs from USAGE
         this.isOld = false; // before version 29, the usage was sent in another order
+        this.status = "200 OK"; // of every list
 
         // What can go wrong, for the tests to set
         this.isUp = true;
@@ -49,9 +50,9 @@ export class Docker {
         return found.slice(0, limit);
     }
 
-    // Is there a server at this address?
+    // Is there a server at this address? Capitals make no difference in a name.
     connect(address) {
-        return this.isUp && address === this.address;
+        return this.isUp && address.toLowerCase() === this.address;
     }
 
     // The bytes that answer a request over a plain connection, or null if there are none
@@ -168,7 +169,7 @@ export class Docker {
             const parts = [];
             for (let start = 0; start < bytes.length; start += 16384) {
                 const part = bytes.subarray(start, start + 16384);
-                const header = Buffer.from([1 + (i % 2), 0, 0, 0, 0, 0, 0, 0]);
+                const header = Buffer.from([2 - (i % 2), 0, 0, 0, 0, 0, 0, 0]);
                 header.writeUInt32BE(part.length, 4);
                 parts.push(header, part);
             }

@@ -2,6 +2,10 @@
 #ifndef SCREEN_H
 #define SCREEN_H
 
+/* All texts in the program are in ASCII, like those from Docker. Only the screen, the keyboard
+   and the disk have codes of their own. That is why every file that has texts in it includes
+   ascii_charmap.h: without it, the compiler would turn them into PETSCII. */
+
 #define SCREEN ((unsigned char *)0x0400)
 #define COLORS ((unsigned char *)0xD800)
 #define SCREEN_WIDTH 40
@@ -22,22 +26,13 @@
 #define KEY_F7 136
 #define KEY_UP 145
 
-/* To draw a row of the screen: line_start(), line_add() or line_column() for each part,
-   perhaps line_right(), and line_end(). What does not fit is cut. This is faster than
-   conio, and does not flicker, because every character is written only once. */
-#define REVERSE 0x80
-void line_start(unsigned char row, unsigned char reverse); /* REVERSE or 0 */
-void line_add(const char *text);
-void line_column(const char *text, unsigned char next); /* up to the column of the next part */
-void line_right(unsigned char color, const char *text); /* at the right */
-void line_end(unsigned char color);
+/* Waits for a key. */
+char read_key(void);
 
 void show_line(unsigned char row, unsigned char color, const char *text);
 void show_title(const char *heading, const char *name, const char *right);
+/* A text that is too long for one row takes the place of the hint too. */
 void show_message(unsigned char color, const char *text, const char *hint);
 void show_keys(const char *first, const char *second);
-
-/* Writes a number after the text that is there. */
-void append_number(char *text, unsigned int number);
 
 #endif

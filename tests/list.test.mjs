@@ -58,8 +58,14 @@ for (const count of [0, 1, 3, 4, 5, 17, 18, 33, 64, 65]) {
 
         const up = shown.filter((item) => item.State === "running").length;
         expectTitle(c64, "Docker 10.0.0.10:2375", `${up}/${shown.length} up`);
-        if (count > MAX_CONTAINERS) expectMessage(c64, "there are more than fit in this list");
-        else expectMessage(c64, count ? "" : "no containers");
+        const checkNote = () => {
+            if (count > MAX_CONTAINERS) expectMessage(c64, "there are more than fit in this list");
+            else expectMessage(c64, count ? "" : "no containers");
+        };
+        checkNote();
+        c64.press("a"); // another screen
+        c64.press(STOP);
+        checkNote();
 
         let top = 0;
         let selected = 0;
@@ -134,6 +140,16 @@ test("cuts long texts", () => {
     expectRows(c64, 0, " Docker abcdefghijklmnopqrstuvwx 0/1 up");
     expectRows(c64, FIRST, "a-name-of-more-than-26-cha    restarting");
     expectRows(c64, STATUS, "Up Less than a second (health: starting)");
+    c64.press("t");
+    c64.press("y");
+    expectRows(c64, STATUS, "Up Less than a second");
+});
+
+test("shows a container without a name", () => {
+    const { c64 } = start({
+        containers: [container("web"), container("x", { Names: null, State: "removing" })],
+    });
+    expectRows(c64, FIRST, listRow("web", "running"), listRow("", "removing"));
 });
 
 test("keeps the same container selected after a refresh", () => {
@@ -158,6 +174,28 @@ test("keeps the same container selected after a refresh", () => {
     c64.press("r");
     expectList(c64, [], 0, 0);
     expectMessage(c64, "no containers");
+});
+
+test("does not mix up containers whose names begin the same", () => {
+    const name = "a-name-of-more-than-26-characters";
+    const all = [1, 2, 3].map((i) => container(`${name}-${i}`, { Status: `Up ${i} days` }));
+    const { c64, docker } = start({ containers: all });
+    c64.press(DOWN);
+    expectRows(c64, STATUS, "Up 2 days");
+    docker.containers.unshift(container("new"));
+    c64.press("r");
+    expectRows(c64, STATUS, "Up 2 days");
+    assert.ok(c64.isReversed(FIRST + 2));
+});
+
+test("keeps a container selected that was created again", () => {
+    const { c64, docker } = start({ containers: containers(5) });
+    for (let i = 0; i < 3; ++i) c64.press(DOWN);
+    const [old] = docker.containers.splice(3, 1);
+    docker.containers.unshift({ ...old, Id: container("another ID").Id, Status: "Up 1 second" });
+    c64.press("r");
+    expectRows(c64, STATUS, "Up 1 second");
+    assert.ok(c64.isReversed(FIRST));
 });
 
 test("does nothing without a container", () => {
@@ -293,8 +331,14 @@ test("has every key, whichever are shown", () => {
     }
 });
 
-test("quits to BASIC", () => {
+test("quits to BASIC, and starts again with RUN", () => {
     const { c64 } = start({ containers: containers(3) });
-    c64.press("q");
-    expectRows(c64, 0, "", "ready.", "", "");
+    for (let i = 1; i <= 2; ++i) {
+        c64.press("q");
+        expectRows(c64, 0, "", "ready.", "", "");
+        c64.type("run\n");
+        c64.untilKeyIsNeeded();
+        expectTitle(c64, "Docker 10.0.0.10:2375", "2/3 up");
+        expectRows(c64, FIRST, listRow("my_app-1", "running"));
+    }
 });

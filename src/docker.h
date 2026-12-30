@@ -14,7 +14,7 @@ enum {
     RUNNING,
     STARTING,
     UNHEALTHY,
-    PAUSED, /* up to here, a container uses the CPU and memory */
+    PAUSED,     /* up to here, a container uses the CPU and memory */
     RESTARTING, /* up to here, a container can be stopped */
     EXITED,
     CREATED,
@@ -30,7 +30,7 @@ struct container {
     char name[27];
     unsigned char state;
     char status[41]; /* the longest: "Up Less than a second (health: starting)" */
-    char id[13];     /* the short form, as "docker ps" shows, but in ASCII */
+    char id[13];     /* the short form, as "docker ps" shows */
 
     char usage[11];            /* CPU and memory, e.g. "12.3% 310M", or "" if not known */
     unsigned long cpu_time;    /* of the container so far, in 0.1 ms */
@@ -43,16 +43,16 @@ struct container_list {
     struct container items[MAX_CONTAINERS];
 };
 
-/* Why the last call failed, and what to do about it, or the rest of the reason if
-   that is long. */
+/* Why the last call failed, and what to do about it. */
 extern char docker_error[80];
 extern const char *docker_hint;
 
-/* The server, as "10.0.0.10:2375". */
+/* The server, e.g. "10.0.0.10:2375" */
 extern char docker_address[ADDRESS_SIZE];
 
-/* Sets the server. The port may be left out. Returns 0 if this can't be an address. */
-unsigned char docker_set_address(const char *address);
+/* Call this after a change of the address. Adds the port if there is none. Returns 0 if this
+   can't be an address: then it still uses the old one. */
+unsigned char docker_use_address(void);
 
 /* Fetches all containers, newest first. Returns 0 if that failed; the list is
    not complete then. */

@@ -31,7 +31,7 @@ const CHARACTERS =
     "@abcdefghijklmnopqrstuvwxyz[£]↑← !\"#$%&'()*+,-./0123456789:;<=>?" +
     "─ABCDEFGHIJKLMNOPQRSTUVWXYZ┼▒│▒▒ ▒▒▒_";
 
-// PETSCII, for the keys and the files on disk: capitals are where ASCII has small letters
+// PETSCII, for the keys and the disk drive: small letters are where ASCII has capitals
 export const toPetscii = (text) =>
     Buffer.from(text.replace(/\n/g, "\r").replace(/[a-z]/g, (letter) => letter.toUpperCase()));
 export const fromPetscii = (bytes) =>

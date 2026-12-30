@@ -59,7 +59,7 @@ try {
     rmSync(buildFolder, { recursive: true });
 }
 
-// Uses the same files and compiler options as Visual Studio Code.
+// Uses the same files and options as Visual Studio Code.
 function build() {
     const config = JSON.parse(readFileSync(join(project, "project-config.json"), "utf8"));
     cpSync(join(project, "src"), join(buildFolder, "src"), { recursive: true });
@@ -68,6 +68,7 @@ function build() {
         [
             ...["-t", "c64", "-m", "map.txt", "-o", "dockman64.prg"],
             ...config.compilerFlags,
+            ...config.linkerFlags,
             ...config.sources,
         ],
         { cwd: buildFolder, stdio: "inherit" },

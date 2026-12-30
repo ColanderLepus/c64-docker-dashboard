@@ -7,14 +7,18 @@
 #include <conio.h>
 #include <stddef.h>
 #include <string.h>
-#include <time.h>
 
+#include "address.h"
 #include "config.h"
 #include "docker.h"
+#include "line.h"
+#include "number.h"
 #include "screen.h"
 #include "text.h"
 #include "uci.h"
 #include "view.h"
+
+#include <ascii_charmap.h>
 
 /* Screen layout, between the rows in screen.h */
 #define LIST_ROW 2
@@ -25,11 +29,6 @@
 /* The columns of the list: the name, the usage of the CPU and memory, and the state */
 #define USAGE_COLUMN 19
 
-/* The screen to change the address */
-#define PROMPT_ROW 3
-#define INPUT_ROW 5
-#define HELP_ROW 7
-
 static struct container_list list;
 
 /* A refresh is loaded into the memory of the information and log pages, which are not
@@ -38,10 +37,10 @@ static struct container_list list;
 #define NEW_LIST ((struct container_list *)text_rows)
 typedef char new_list_fits[sizeof(list) <= sizeof(text_rows) ? 1 : -1]; /* or it won't compile */
 
-static unsigned char outdated; /* the last refresh failed */
-static unsigned char selected; /* index in the list */
-static unsigned char top;      /* index of the container on the first row */
-static unsigned char measured; /* index of the container whose usage is measured next */
+static unsigned char outdated;  /* the last refresh failed */
+static unsigned char selected;  /* index in the list */
+static unsigned char top;       /* index of the container on the first row */
+static unsigned char measured;  /* index of the container whose usage is measured next */
 static unsigned char more_keys; /* are the other keys shown? */
 
 /* In the order of the states in docker.h */
@@ -50,18 +49,24 @@ static const unsigned char state_colors[] = {
     COLOR_YELLOW,     COLOR_LIGHTRED, COLOR_YELLOW,   COLOR_YELLOW, COLOR_YELLOW,
 };
 
+/* Loops over many containers use a pointer instead, because this has to multiply. */
+static struct container *item_at(unsigned char index) {
+    return &list.items[index];
+}
+
 static void draw_title(void) {
     static char count[13];
-    unsigned char i;
+    const struct container *item = list.items;
+    unsigned char left;
     unsigned char running = 0;
 
-    for (i = 0; i < list.count; ++i) {
-        if (list.items[i].state <= UNHEALTHY) ++running;
+    for (left = list.count; left; --left) {
+        if (item->state <= UNHEALTHY) ++running;
+        ++item;
     }
-    count[0] = 0;
-    append_number(count, running);
+    strcpy(count, number_text(running));
     strcat(count, "/");
-    append_number(count, list.count);
+    strcat(count, number_text(list.count));
     strcat(count, " up ");
     show_title(" Docker ", docker_address, outdated ? "outdated " : count);
 }
@@ -71,7 +76,7 @@ static unsigned char is_on_screen(unsigned char index) {
 }
 
 static void draw_container(unsigned char index) {
-    const struct container *item = &list.items[index];
+    const struct container *item = item_at(index);
 
     line_start(LIST_ROW + index - top, (index == selected && index < list.count) ? REVERSE : 0);
     if (index < list.count) {
@@ -87,7 +92,7 @@ static void draw_container(unsigned char index) {
 }
 
 static void draw_status(void) {
-    show_line(STATUS_ROW, COLOR_WHITE, list.count ? list.items[selected].status : "");
+    show_line(STATUS_ROW, COLOR_WHITE, list.count ? item_at(selected)->status : "");
 }
 
 static void draw_list(void) {
@@ -116,20 +121,24 @@ static void draw_screen(void) {
     draw_list();
 }
 
+static void show_error(void) {
+    show_message(COLOR_LIGHTRED, docker_error, docker_hint);
+}
+
 /* What there is to say about the list, instead of the last message. */
 static void show_note(void) {
     const char *note = "";
 
+    if (outdated) {
+        show_error();
+        return;
+    }
     if (list.more) {
         note = "there are more than fit in this list";
     } else if (!list.count) {
         note = "no containers";
     }
     show_message(COLOR_YELLOW, note, "");
-}
-
-static void show_error(void) {
-    show_message(COLOR_LIGHTRED, docker_error, docker_hint);
 }
 
 static void scroll_to_selected(void) {
@@ -161,42 +170,37 @@ static void select_container(unsigned char index) {
     draw_status();
 }
 
-/* Selects the same container in the new list, where it may have moved. If it is gone,
-   the selection stays in the same place. */
-static void find_selected(void) {
-    unsigned char i;
-
-    for (i = 0; list.count && i < NEW_LIST->count; ++i) {
-        if (strcmp(NEW_LIST->items[i].name, list.items[selected].name) == 0) {
-            selected = i;
-            return;
-        }
-    }
-    if (selected >= NEW_LIST->count) selected = NEW_LIST->count ? NEW_LIST->count - 1 : 0;
-}
-
 /* The usage is the last part of a container. */
 #define USAGE_SIZE (sizeof(struct container) - offsetof(struct container, usage))
 
-/* Takes what is known about the usage over to the new list. Most containers are still in
-   the same place there, so it looks there first. */
-static void keep_usage(void) {
-    struct container *item = NEW_LIST->items;
+/* Finds the containers of the list in the new one, to keep their usage and the selection. They
+   have the same order there, except that there may be others in between.
+   If the selected one was created again, only its name is still the same. If it is gone, the
+   selection stays in the same place. */
+static void keep_known(void) {
+    const struct container *old_selected = item_at(selected);
+    const struct container *end = item_at(list.count);
+    const struct container *next = list.items;
     const struct container *old;
-    unsigned char i, j, left;
+    struct container *item = NEW_LIST->items;
+    unsigned char found = !list.count;
+    unsigned char i;
 
-    for (i = 0; i < NEW_LIST->count; ++i, ++item) {
-        if (item->state > PAUSED) continue;
-        j = i;
-        for (left = list.count; left; --left, ++j) {
-            if (j >= list.count) j = 0;
-            old = &list.items[j];
-            if (memcmp(old->id, item->id, sizeof(item->id)) == 0) {
-                memcpy(item->usage, old->usage, USAGE_SIZE);
-                break;
+    for (i = 0; i != NEW_LIST->count; ++i) {
+        if (!found && strcmp(item->name, old_selected->name) == 0) selected = i;
+        for (old = next; old != end; ++old) {
+            if (strcmp(item->id, old->id) != 0) continue;
+            if (item->state <= PAUSED) memcpy(item->usage, old->usage, USAGE_SIZE);
+            if (old == old_selected) {
+                selected = i;
+                found = 1;
             }
+            next = old + 1;
+            break;
         }
+        ++item;
     }
+    if (selected >= i) selected = i ? i - 1 : 0;
 }
 
 /* Shows the list after containers came or went. */
@@ -215,11 +219,10 @@ static void refresh(void) {
     outdated = !docker_load(NEW_LIST);
     if (outdated) {
         draw_title();
-        show_error();
+        show_note();
         return;
     }
-    find_selected();
-    keep_usage();
+    keep_known();
     list.count = NEW_LIST->count;
     list.more = NEW_LIST->more;
     memcpy(list.items, NEW_LIST->items, list.count * sizeof(struct container));
@@ -229,13 +232,18 @@ static void refresh(void) {
 /* Fetches one container again. Returns 0 if it had to refresh the whole list: then the
    container is gone, or the message says what is wrong. */
 static unsigned char update(unsigned char index) {
-    if (!docker_update(&list.items[index])) {
+    struct container *item = item_at(index);
+    unsigned char old_state = item->state;
+
+    if (outdated || !docker_update(item)) {
         refresh();
         return 0;
     }
-    if (is_on_screen(index)) draw_container(index);
+    if (item->state != old_state) {
+        if (is_on_screen(index)) draw_container(index);
+        draw_title();
+    }
     if (index == selected) draw_status();
-    draw_title();
     return 1;
 }
 
@@ -243,17 +251,20 @@ static unsigned char update(unsigned char index) {
    are starting or unhealthy, until a key is pressed. Docker calls a container unhealthy
    after a pause too, until its next health check. */
 static void update_states(void) {
-    unsigned char i, state;
+    const struct container *item = list.items;
+    unsigned char i;
 
     for (i = 0; i < list.count && !kbhit(); ++i) {
-        state = list.items[i].state;
-        if ((i == selected || state == STARTING || state == UNHEALTHY) && !update(i)) return;
+        if ((i == selected || item->state == STARTING || item->state == UNHEALTHY) && !update(i)) {
+            return;
+        }
+        ++item;
     }
 }
 
 /* Measures what a container on the screen uses, if it is up. */
 static void update_usage(unsigned char index) {
-    struct container *item = &list.items[index];
+    struct container *item = item_at(index);
 
     if (item->state > PAUSED) return;
     if (docker_usage(item)) {
@@ -265,7 +276,7 @@ static void update_usage(unsigned char index) {
 
 /* Takes the selected container out of the list. */
 static void remove_selected(void) {
-    struct container *item = &list.items[selected];
+    struct container *item = item_at(selected);
 
     --list.count;
     memmove(item, item + 1, (list.count - selected) * sizeof(struct container));
@@ -275,81 +286,42 @@ static void remove_selected(void) {
 
 /* Asks whether to do this with the selected container. */
 static unsigned char confirm(const char *action) {
-    show_message(COLOR_YELLOW, "", "");
     line_start(MESSAGE_ROW, 0);
     line_add(action);
     line_add(" ");
-    line_add(list.items[selected].name);
+    line_add(item_at(selected)->name);
     line_add("? y/n");
     line_end(COLOR_YELLOW);
-    if (cgetc() == 'y') return 1;
+    show_line(MESSAGE_ROW + 1, COLOR_YELLOW, "");
+    if (read_key() == 'y') return 1;
     show_note();
     return 0;
 }
 
 /* Does something with the selected container, which has the given state on the screen
-   meanwhile. The actions are those of docker_act(). */
+   meanwhile. It asks first if the container does not stay up. The actions are those of
+   docker_act(). */
 static void act(const char *action, unsigned char state) {
-    struct container *item = &list.items[selected];
+    struct container *item = item_at(selected);
     unsigned char old_state = item->state;
-    unsigned char done;
 
+    if (state > PAUSED && !confirm(action)) return;
     show_message(COLOR_LIGHTBLUE, "working...", "");
     item->state = state;
     draw_container(selected);
-    done = docker_act(item, action);
-    item->state = old_state;
 
-    if (!done) {
+    if (!docker_act(item, action)) {
+        item->state = old_state;
         draw_container(selected);
         show_error();
     } else if (state == REMOVING) {
         remove_selected();
     } else if (update(selected)) {
+        draw_title(); /* it may have had the new state already */
         show_note();
     } else if (outdated) {
-        draw_container(selected); /* as it was: the new state is not known */
-    }
-}
-
-/* Lets the user type the address. Returns 0 if they cancelled. */
-static unsigned char edit_address(void) {
-    static char text[ADDRESS_SIZE];
-    unsigned char length;
-    char key;
-
-    strcpy(text, docker_address);
-    length = strlen(text);
-
-    clrscr();
-    show_title(" dockman64", "", "");
-    show_line(PROMPT_ROW, COLOR_WHITE, " Address of the Docker server:");
-    show_line(HELP_ROW, COLOR_LIGHTBLUE, " For example 10.0.0.10:2375");
-    show_line(HELP_ROW + 1, COLOR_LIGHTBLUE, " Without a port, 2375 is used.");
-    show_keys(" RETURN save", " RUN/STOP cancel");
-    textcolor(COLOR_LIGHTGREEN); /* of the cursor */
-
-    for (;;) {
-        line_start(INPUT_ROW, 0);
-        line_add(" ");
-        line_add(text);
-        line_end(COLOR_LIGHTGREEN);
-        gotoxy(1 + length, INPUT_ROW);
-        cursor(1);
-        key = cgetc();
-        cursor(0);
-
-        if (key == KEY_STOP) return 0;
-        if (key == KEY_RETURN) {
-            if (docker_set_address(text)) return 1;
-            show_message(COLOR_LIGHTRED, "this is not a valid address", "");
-        } else if (key == KEY_DELETE) {
-            if (length) text[--length] = 0;
-        } else if (length < ADDRESS_SIZE - 1 &&
-                   ((key >= 'a' && key <= 'z') || (key >= '-' && key <= ':' && key != '/'))) {
-            text[length++] = key; /* a letter, a digit, or one of - . : */
-            text[length] = 0;
-        }
+        item->state = old_state; /* the new one is not known */
+        draw_container(selected);
     }
 }
 
@@ -372,24 +344,18 @@ static unsigned char change_address(void) {
     return 1;
 }
 
-static unsigned char load_address(void) {
-    static char text[ADDRESS_SIZE];
-
-    return config_load(text, sizeof(text)) && docker_set_address(text);
-}
-
 /* Waits for a key, and keeps the list up to date meanwhile: the states every second, and
    the usage in between. It starts with that after half a second, so that it is not in the
    way of someone who presses one key after another. */
 static char wait_key(void) {
-    unsigned int start = (unsigned int)clock() - TICKS_PER_SECOND / 2;
+    unsigned int start = ticks() - TICKS_PER_SECOND / 2;
     unsigned char measuring = 0;
 
     while (!kbhit()) {
         if (outdated) continue;
-        if ((unsigned int)clock() - start >= TICKS_PER_SECOND) {
+        if (ticks() - start >= TICKS_PER_SECOND) {
             update_states();
-            start = (unsigned int)clock();
+            start = ticks();
             if (!is_on_screen(measured)) measured = top; /* all were, or the list has scrolled */
             measuring = 1;
         } else if (measuring && is_on_screen(measured)) {
@@ -397,19 +363,52 @@ static char wait_key(void) {
             ++measured;
         }
     }
-    return cgetc();
+    return read_key();
 }
 
-/* Is the selected container up? */
-static unsigned char is_up(void) {
-    return list.count && list.items[selected].state <= RESTARTING;
+/* Handles the keys that do something with the selected container. */
+static void handle_container_key(char key) {
+    struct container *item = item_at(selected);
+    unsigned char is_up = item->state <= RESTARTING;
+
+    switch (key) {
+        case 's':
+            if (is_up) {
+                act("stop", STOPPING);
+            } else {
+                act("start", STARTING);
+            }
+            break;
+        case 't':
+            act("restart", RESTARTING);
+            break;
+        case 'p':
+            if (item->state == PAUSED) {
+                act("unpause", RUNNING);
+            } else if (is_up) {
+                act("pause", PAUSED);
+            }
+            break;
+        case 'k':
+            if (is_up) act("kill", STOPPING);
+            break;
+        case 'd':
+            act("remove", REMOVING);
+            break;
+        case 'i':
+        case 'l':
+            view_container(item, key);
+            draw_screen();
+            show_note();
+            break;
+    }
 }
 
 int main(void) {
     char key;
 
-    bordercolor(COLOR_BLACK);
-    bgcolor(COLOR_BLACK);
+    VIC.bordercolor = COLOR_BLACK;
+    VIC.bgcolor0 = COLOR_BLACK;
     clrscr();
 
     if (!uci_present()) {
@@ -437,45 +436,20 @@ int main(void) {
                 more_keys = !more_keys;
                 show_list_keys();
                 break;
-            case 's':
-                if (is_up()) {
-                    if (confirm("stop")) act("stop", STOPPING);
-                } else if (list.count) {
-                    act("start", STARTING);
-                }
-                break;
-            case 't':
-                if (list.count && confirm("restart")) act("restart", RESTARTING);
-                break;
-            case 'p':
-                if (!is_up()) break;
-                if (list.items[selected].state == PAUSED) {
-                    act("unpause", RUNNING);
-                } else {
-                    act("pause", PAUSED);
-                }
-                break;
-            case 'k':
-                if (is_up() && confirm("kill")) act("kill", STOPPING);
-                break;
-            case 'd':
-                if (list.count && confirm("remove")) act("remove", REMOVING);
-                break;
             case 'r':
                 refresh();
                 break;
-            case 'i':
-            case 'l':
-                if (!list.count) break;
-                view_container(&list.items[selected], key);
-                draw_screen();
-                break;
             case 'a':
-                if (!change_address()) draw_screen();
+                if (!change_address()) {
+                    draw_screen();
+                    show_note();
+                }
                 break;
             case 'q':
                 clrscr();
                 return 0;
+            default:
+                if (list.count) handle_container_key(key);
         }
     }
 }

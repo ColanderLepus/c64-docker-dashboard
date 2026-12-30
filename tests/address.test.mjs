@@ -2,16 +2,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { container } from "./docker.mjs";
+import { container, Docker } from "./docker.mjs";
 import { Drive } from "./drive.mjs";
 import { DELETE, DOWN, F1, FIRST, RETURN, STOP } from "./setup.mjs";
 import { expectMessage, expectRows, expectTitle, listRow, start } from "./setup.mjs";
 
 const FILE = "dockman64.cfg";
-const INPUT = 5; // the row with the address
 
 const oneContainer = () => [container("web")];
 const inList = listRow("web", "running");
+
+function expectInput(c64, text) {
+    expectRows(c64, 5, ` ${text}_`);
+}
 
 function typeAddress(c64, text) {
     for (const character of text) c64.press(character);
@@ -19,7 +22,7 @@ function typeAddress(c64, text) {
 
 function clearAddress(c64) {
     for (let i = 0; i < 40; ++i) c64.press(DELETE);
-    expectRows(c64, INPUT, "");
+    expectInput(c64, "");
 }
 
 test("asks for the address the first time, and saves it", () => {
@@ -29,7 +32,7 @@ test("asks for the address the first time, and saves it", () => {
         c64,
         0,
         " dockman64",
-        ...["", "", " Address of the Docker server:", "", "", ""],
+        ...["", "", " Address of the Docker server:", "", " _", ""],
         " For example 10.0.0.10:2375",
         " Without a port, 2375 is used.",
         ...Array(14).fill(""),
@@ -37,7 +40,7 @@ test("asks for the address the first time, and saves it", () => {
         " RUN/STOP cancel",
     );
     typeAddress(c64, "10.0.0.10");
-    expectRows(c64, INPUT, " 10.0.0.10");
+    expectInput(c64, "10.0.0.10");
     c64.press(RETURN);
     expectTitle(c64, "Docker 10.0.0.10:2375", "1/1 up");
     expectRows(c64, FIRST, inList);
@@ -61,7 +64,7 @@ test("changes the address", () => {
     docker.address = "my-pi.lan:12345";
     docker.containers = [container("other")];
     c64.press("a");
-    expectRows(c64, INPUT, " 10.0.0.10:2375");
+    expectInput(c64, "10.0.0.10:2375");
     clearAddress(c64);
     typeAddress(c64, "my-pi.lan:12345");
     c64.press(RETURN);
@@ -89,7 +92,7 @@ test("keeps the new address if there is no server", () => {
     c64.press(RETURN);
     expectTitle(c64, "Docker 10.0.0.10:237", "outdated");
     expectRows(c64, FIRST, "");
-    expectMessage(c64, "503 service unavailable", "check the server and its address");
+    expectMessage(c64, "503 SERVICE UNAVAILABLE", "check the server and its address");
     assert.deepEqual(drive.files, { [FILE]: "10.0.0.10:237\n" });
 });
 
@@ -98,8 +101,8 @@ test("accepts only what can be an address", () => {
     const longest = "abcdefghijklmnopqrstuvwxyz012345"; // 32 characters
     c64.press("a");
     clearAddress(c64);
-    const invalid = ["", ":80", "a:", "a:0", "a:65536", "a:99999", "a:123456", "a:1:2", "a:x"];
-    for (const address of [...invalid, "a:-1", `${longest}6`]) {
+    const invalidPorts = ["", "0", "65536", "65537", "65540", "99999", "123456", "1:2", "x", "-1"];
+    for (const address of ["", ":80", `${longest}6`, ...invalidPorts.map((port) => `a:${port}`)]) {
         typeAddress(c64, address);
         c64.press(RETURN);
         expectMessage(c64, "this is not a valid address");
@@ -111,7 +114,7 @@ test("accepts only what can be an address", () => {
         c64.press(RETURN);
         expectRows(c64, FIRST, inList);
         c64.press("a");
-        expectRows(c64, INPUT, ` ${address}`);
+        expectInput(c64, address);
         clearAddress(c64);
     }
 });
@@ -124,17 +127,18 @@ test("ignores keys that can not be in an address", () => {
     for (const key of ["a", " ", "!", "/", ";", "@", shiftA, DOWN, F1, "b"]) {
         c64.press(key);
     }
-    expectRows(c64, INPUT, " ab");
+    expectInput(c64, "ab");
     clearAddress(c64);
     typeAddress(c64, "x".repeat(50));
-    expectRows(c64, INPUT, ` ${"x".repeat(38)}`);
+    expectInput(c64, "x".repeat(38));
 });
 
 test("says so if the address was not saved", () => {
     const cases = [
         [{ isOn: false }, "no disk drive"],
         [{ hasDisk: false }, "there is no disk in the drive"],
-        [{ isWriteProtected: true }, "26,write protect on,18,00"],
+        [{ isWriteProtected: true }, "26,WRITE PROTECT ON,18,00"],
+        [{ isFull: true }, "72,DISK FULL,00,00"],
     ];
     for (const [problem, reason] of cases) {
         const drive = Object.assign(new Drive(), problem);
@@ -146,12 +150,18 @@ test("says so if the address was not saved", () => {
     }
 
     // The same if there is an old address, which can not be deleted then
-    const { c64, drive } = start({ containers: oneContainer() });
+    const { c64, docker, drive } = start({ containers: oneContainer() });
     drive.isWriteProtected = true;
     c64.press("a");
     c64.press(RETURN);
     expectRows(c64, FIRST, inList);
-    expectMessage(c64, "the address was not saved:", "26,write protect on,18,00");
+    expectMessage(c64, "the address was not saved:", "26,WRITE PROTECT ON,18,00");
+
+    // It is more important that there is no server
+    docker.isUp = false;
+    c64.press("a");
+    c64.press(RETURN);
+    expectMessage(c64, "503 SERVICE UNAVAILABLE", "check the server and its address");
 });
 
 test("uses the drive that the program was started from", () => {
@@ -168,10 +178,21 @@ test("uses the drive that the program was started from", () => {
 });
 
 test("asks again if the file makes no sense", () => {
-    for (const text of ["\n", ":::\n", "10.0.0.10:port\n"]) {
-        const { c64 } = start({ drive: new Drive({ [FILE]: text }) });
+    for (const text of ["", ":::", "10.0.0.10:port"]) {
+        const { c64 } = start({ drive: new Drive({ [FILE]: `${text}\n` }) });
         expectRows(c64, 0, " dockman64");
+        expectInput(c64, text);
     }
+});
+
+test("reads a name that version 0.5 saved", () => {
+    const docker = new Docker(oneContainer(), "my-pi.lan:12345");
+    const drive = new Drive({ [FILE]: "MY-PI.LAN:12345\n" }); // small letters, in PETSCII
+    const { c64 } = start({ docker, drive });
+    expectTitle(c64, "Docker MY-PI.LAN:12345", "1/1 up");
+    expectRows(c64, FIRST, inList);
+    c64.press("i");
+    expectRows(c64, FIRST, "Image");
 });
 
 test("reads a file without a port, or without a line end", () => {

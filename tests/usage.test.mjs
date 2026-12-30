@@ -47,10 +47,12 @@ test("rounds every number to what fits", () => {
         [{ cpu: 99.96 }, " 100% 100M"],
         [{ cpu: 100, cpus: 1 }, " 100% 100M"],
         [{ cpu: 1600, cpus: 16 }, "1600% 100M"],
-        [{ cpu: 20000, cpus: 256, seconds: 4 }, "9999% 100M"],
+        [{ cpu: 6500, cpus: 128, seconds: 4 }, "6500% 100M"],
+        [{ cpu: 6600, cpus: 128, seconds: 4 }, "      100M"], // too much to show
         [{ cpu: 50, seconds: 0.1 }, "50.0% 100M"],
+        [{ cpu: 50, cpus: 128, seconds: 0.83 }, "50.0% 100M"],
         [{ cpu: 1234, cpus: 16, seconds: 5000 }, "1234% 100M"],
-        [{ memory: 4096 }, " 5.0%   4K"],
+        [{ memory: 4096, cache: 0 }, " 5.0% 4.0K"],
         [{ memory: 512 * 1024 }, " 5.0% 512K"],
         [{ memory: 1000 * 1024 }, " 5.0% 0.9M"],
         [{ memory: 9.99 * MB }, " 5.0% 9.9M"],
@@ -90,14 +92,14 @@ test("skips the CPU once after a restart of the container", () => {
 
 test("copes with counters that get too big for the C64", () => {
     const limit = 2 ** 32 * 1e5;
-    for (const [usage, rows] of [
-        [{ cpuTime: limit - 4e8 }, [withoutCpu, withCpu]],
-        [{ time: limit / 8 - 8e9 }, [withCpu]],
+    for (const usage of [
+        { cpuTime: limit - 4e8 },
+        { time: limit / 8 - 8e9 },
     ]) {
         const { c64, docker } = start({ containers: [container("web")] });
         docker.usage.web = usage;
         c64.wait(2.5);
-        assert.deepEqual(rowsMeanwhile(c64), rows);
+        assert.deepEqual(rowsMeanwhile(c64), [withCpu]);
         assert.ok(docker.usage.web.cpuTime > limit || docker.usage.web.time * 8 > limit);
     }
 });
@@ -178,7 +180,9 @@ test("stops waiting for Docker when a key is pressed", () => {
     docker.isSilent = true;
     c64.wait(3);
     assert.equal(docker.measured.length, 1);
+    docker.requests = [];
     assert.ok(c64.press(DOWN) < 75);
+    assert.deepEqual(docker.requests, []);
     expectRows(c64, FIRST, listRow("web", "running"));
     expectMessage(c64, "");
 });
@@ -266,6 +270,18 @@ test("copes with a slow network", () => {
     expectRows(c64, FIRST, listRow("web", "running", " 5.0% 100M"));
 });
 
+test("reads answers that come in parts of any size", () => {
+    const { c64, docker, ultimate } = start({ containers: [container("web")] });
+    c64.wait(3);
+    for (let size = 12; size <= 60; ++size) {
+        ultimate.maxRead = size;
+        docker.usage.web.memory = (100 + size) * MB;
+        const count = docker.measured.length;
+        while (docker.measured.length < count + 2) c64.step(); // the first one is on the screen
+        expectRows(c64, FIRST, listRow("web", "running", ` 5.0% ${100 + size}M`));
+    }
+});
+
 test("stops when the server disappears", () => {
     const { c64, docker } = start({ containers: [container("web")] });
     c64.wait(3);
@@ -273,7 +289,7 @@ test("stops when the server disappears", () => {
     c64.wait(1.5);
     expectTitle(c64, "Docker 10.0.0.10:2375", "outdated");
     expectRows(c64, FIRST, listRow("web", "running", " 5.0% 100M"));
-    expectMessage(c64, "503 service unavailable", "check the server and its address");
+    expectMessage(c64, "503 SERVICE UNAVAILABLE", "check the server and its address");
 
     docker.isUp = true;
     docker.measured = [];

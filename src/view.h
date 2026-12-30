@@ -5,6 +5,6 @@
 #include "docker.h"
 
 /* Shows the information ('i') or the logs ('l'), until the user goes back. */
-void view_container(const struct container *item, char page);
+void view_container(const struct container *container, char key);
 
 #endif

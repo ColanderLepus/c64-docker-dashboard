@@ -9,7 +9,8 @@ const CLOSE = 0xe0;
 const OPEN = 0xf0;
 
 export class Drive {
-    // The files are texts by name, for example { "dockman64.cfg": "10.0.0.10:2375\n" }.
+    // The files are texts by name, for example { "dockman64.cfg": "10.0.0.10:2375\n" }. Their
+    // lines end with a carriage return on the disk.
     constructor(files = {}, device = 8) {
         this.files = files;
         this.device = device;
@@ -18,6 +19,7 @@ export class Drive {
         this.isOn = true;
         this.hasDisk = true;
         this.isWriteProtected = false;
+        this.isFull = false;
 
         this.answer = "73,cbm dos v2.6 1541,00,00"; // until it gets something to do
         this.isSelected = false; // does the C64 talk to this device?
@@ -82,7 +84,8 @@ export class Drive {
             this.channels.set(channel, { name, written: [] });
         } else {
             if (!(name in this.files)) return "62, file not found,00,00";
-            this.channels.set(channel, { unread: [...toPetscii(this.files[name])] });
+            const bytes = Buffer.from(this.files[name].replaceAll("\n", "\r"));
+            this.channels.set(channel, { unread: [...bytes] });
         }
         return "00, ok,00,00";
     }
@@ -100,6 +103,8 @@ export class Drive {
     close(channel) {
         const file = this.channels.get(channel);
         this.channels.delete(channel);
-        if (file?.written) this.files[file.name] = fromPetscii(file.written);
+        if (!file?.written) return;
+        if (this.isFull) this.answer = "72,disk full,00,00";
+        this.files[file.name] = Buffer.from(file.written).toString().replaceAll("\r", "\n");
     }
 }

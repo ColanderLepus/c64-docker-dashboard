@@ -23,6 +23,7 @@ test("shows the details of a container", () => {
             { IP: "0.0.0.0", PrivatePort: 80, PublicPort: 8080, Type: "tcp" },
             { IP: "::", PrivatePort: 80, PublicPort: 8080, Type: "tcp" }, // the same, for IPv6
             { IP: "127.0.0.1", PrivatePort: 53, PublicPort: 5353, Type: "udp" },
+            { IP: "::", PrivatePort: 53, PublicPort: 5354, Type: "udp" },
             { PrivatePort: 65535, Type: "tcp" },
         ],
         Mounts: [
@@ -30,7 +31,7 @@ test("shows the details of a container", () => {
             { Type: "volume", Name: "web-data", Source: "/var/lib/x", Destination: "/data" },
         ],
     });
-    expectTitle(c64, "Info web", "1-17/17");
+    expectTitle(c64, "Info web", "1-18/18");
     expectRows(
         c64,
         FIRST,
@@ -47,6 +48,7 @@ test("shows the details of a container", () => {
         "Ports",
         " 8080 -> 80/tcp",
         " 127.0.0.1:5353 -> 53/udp",
+        " :::5354 -> 53/udp",
         " 65535/tcp",
         "Mounts",
         " /srv/web -> /config",

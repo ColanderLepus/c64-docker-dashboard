@@ -1,4 +1,4 @@
-// Starting, stopping and restarting a container
+// What the user can do with a container, except for looking at it
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -254,7 +254,7 @@ test("shows why Docker refused", () => {
 });
 
 test("shows why there is no answer", () => {
-    const { c64, docker } = startWithTwo();
+    const { c64, docker, ultimate } = startWithTwo();
     const restart = () => {
         c64.press("t");
         const time = c64.press("y");
@@ -264,13 +264,18 @@ test("shows why there is no answer", () => {
 
     docker.isUp = false;
     restart();
-    expectMessage(c64, "11,error on connect: 111", "check the server and its address");
+    expectMessage(c64, "11,ERROR ON CONNECT: 111", "check the server and its address");
     docker.isUp = true;
 
     docker.hangsUp = true;
     restart();
-    expectMessage(c64, "01,connection closed by host", "press r to see what happened");
+    expectMessage(c64, "01,CONNECTION CLOSED BY HOST", "press r to see what happened");
     docker.hangsUp = false;
+
+    ultimate.losesConnections = true;
+    assert.ok(restart() < 100); // it does not wait
+    expectMessage(c64, "02,NO DATA: 104", "press r to see what happened");
+    ultimate.losesConnections = false;
 
     docker.isSilent = true;
     const seconds = restart() / 1000;
@@ -305,6 +310,20 @@ test("refreshes the list if the container is gone", () => {
     expectRows(c64, FIRST, listRow("my_app-1", "running"), listRow("my_app-3", "exited"));
     assert.ok(c64.isReversed(FIRST + 1));
     expectTitle(c64, "Docker 10.0.0.10:2375", "13/19 up");
+    expectMessage(c64, "");
+});
+
+test("refreshes the list after an action if it was outdated", () => {
+    const { c64, docker } = startWithTwo();
+    docker.isUp = false;
+    c64.press("r");
+    expectTitle(c64, "Docker 10.0.0.10:2375", "outdated");
+    docker.isUp = true;
+    docker.containers.pop();
+    c64.press("s");
+    c64.press("y");
+    expectTitle(c64, "Docker 10.0.0.10:2375", "0/1 up");
+    expectRows(c64, FIRST, listRow("web", "exited"), "");
     expectMessage(c64, "");
 });
 
