@@ -1,0 +1,16 @@
+{
+    "name": "dockman64",
+    "description": "Docker manager for the Commodore 64 Ultimate",
+    "toolkit": "cc65",
+    "sources": [
+        "src/main.c",
+        "src/docker.c",
+        "src/demo.c",
+        "src/uci.c"
+    ],
+    "build": "debug",
+    "definitions": [],
+    "includes": [],
+    "args": [],
+    "compiler": ""
+}
