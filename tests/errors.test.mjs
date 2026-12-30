@@ -31,6 +31,23 @@ test("keeps the list if a refresh fails", () => {
     expectRows(c64, FIRST, inList);
 });
 
+test("keeps the list if the server disappears after an action", () => {
+    for (const key of ["s", "t"]) {
+        const { c64, docker } = start({ containers: containers(3) });
+        const act = docker.act;
+        docker.act = function (...parameters) {
+            this.isUp = false;
+            return act.apply(this, parameters);
+        };
+        c64.press(key);
+        c64.press("y");
+        expectTitle(c64, "Docker 10.0.0.10:2375", "outdated");
+        expectRows(c64, FIRST, inList, listRow("my_app-2", "running"));
+        assert.ok(c64.isReversed(FIRST));
+        expectMessage(c64, "503 service unavailable", "check the server and its address");
+    }
+});
+
 test("shows why Docker refused", () => {
     const { c64, docker } = start();
     const refresh = (message) => {
@@ -91,7 +108,7 @@ for (const [name, keys, checkResult] of cases) {
             press();
             expectRows(c64, MESSAGE, "no answer from the ultimate");
             c64.press(STOP);
-            expectRows(c64, FIRST + 1, listRow("my_app-2", "running")); // still there
+            expectRows(c64, FIRST, inList);
 
             ultimate.hangsAt = Infinity;
             press();

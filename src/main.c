@@ -241,6 +241,8 @@ static void act(const char *action, unsigned char state) {
         show_error();
     } else if (update(selected)) {
         show_note();
+    } else if (outdated) {
+        draw_container(selected); /* as it was: the new state is not known */
     }
 }
 
