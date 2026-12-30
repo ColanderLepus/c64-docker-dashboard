@@ -1,6 +1,6 @@
 # dockman64
 
-A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers on your server, starts, stops and restarts them, and shows their details and logs.
+A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers on your server, starts, stops, pauses and removes them, and shows their details and logs.
 
 ![dockman64 with demo data: a list of containers with their states, and the keys to start, stop and restart them](docs/screenshot.png)
 
@@ -68,13 +68,14 @@ In the VICE emulator, which has no command interface, the program shows made-up 
 | L | Show the last 100 lines of the container's logs |
 | R | Refresh the list |
 | A | Change the address of the Docker server |
+| M | More for the container: P pauses or resumes it, K kills it, and D removes it |
 | Q | Quit |
 
-Stop and restart ask for confirmation first.
+Stop, restart, kill and remove ask for confirmation first. Only a container that is not up can be removed. Its volumes are kept.
 
 On the information and log pages, the cursor keys scroll, F1 and F7 go a page up or down, R loads the page again, and RUN/STOP goes back to the list, also while a log is still loading. Long log lines continue on the next row, and the last 200 rows are kept.
 
-The line below the list shows Docker's full status for the selected container. A container that is waiting for its first health check is shown as `starting`, and is checked again every 5 seconds. Other changes appear when you refresh the list. Starting, stopping or restarting a container updates only that one.
+The line below the list shows Docker's full status for the selected container. A container that is waiting for its first health check is shown as `starting`. Containers that are `starting` or `unhealthy` are checked again every second. After a pause, Docker calls a container unhealthy until its next health check. Other changes appear when you refresh the list. Doing something with a container updates only that one.
 
 The list holds up to 64 containers.
 
@@ -93,7 +94,7 @@ It works for any program that shows text in the C64's own characters. It can't c
 The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, through its command interface at `$DF1C`-`$DF1F`. Two details shaped the code:
 
 - **The list is fetched four containers at a time.** The firmware accepts at most 16 KB and 1000 JSON values per response, and a dozen containers can already exceed that. If four are still too much, because of a lot of labels or ports, they are fetched one by one.
-- **Start, stop, restart and logs use a plain TCP connection.** Docker answers the first three without any content, and some firmware versions may wait for that content forever. Logs are not JSON, and can be longer than 16 KB.
+- **Actions and logs use a plain TCP connection.** Docker answers actions such as stop without any content, and some firmware versions may wait for that content forever. Logs are not JSON, and can be longer than 16 KB.
 
 | File | Contents |
 | --- | --- |

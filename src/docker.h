@@ -58,8 +58,8 @@ unsigned char docker_load(struct container_list *list);
    or if the container is gone. */
 unsigned char docker_update(struct container *item);
 
-/* Does "start", "stop" or "restart", and waits until it is done. Returns 0 if
-   that failed. */
+/* Does "start", "stop", "restart", "pause", "unpause", "kill" or "remove", and waits
+   until it is done. Returns 0 if that failed. */
 unsigned char docker_act(const struct container *item, const char *action);
 
 /* These add the details of a container, or the end of its logs, to the text in

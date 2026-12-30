@@ -39,3 +39,18 @@ test("starts and stops them", () => {
     expectTitle(c64, "Docker demo data", "7/10 up");
     expectRows(c64, FIRST, listRow("node-frontend", "running"));
 });
+
+test("pauses, resumes, kills and removes them", () => {
+    const { c64 } = start({ ultimate: null });
+    for (const [keys, state] of [
+        ["mp", "paused"],
+        ["mp", "running"],
+        ["mky", "exited"],
+    ]) {
+        for (const key of keys) c64.press(key);
+        expectRows(c64, FIRST, listRow("node-frontend", state));
+    }
+    for (const key of "mdy") c64.press(key);
+    expectTitle(c64, "Docker demo data", "6/9 up");
+    expectRows(c64, FIRST, listRow("python-api", "unhealthy"));
+});

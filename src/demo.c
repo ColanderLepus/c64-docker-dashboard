@@ -39,6 +39,12 @@ void demo_act(struct container *item, const char *action) {
     if (strcmp(action, "stop") == 0) {
         item->state = EXITED;
         strcpy(item->status, "Exited (0) 1 second ago");
+    } else if (strcmp(action, "kill") == 0) {
+        item->state = EXITED;
+        strcpy(item->status, "Exited (137) 1 second ago");
+    } else if (strcmp(action, "pause") == 0) {
+        item->state = PAUSED;
+        strcpy(item->status, "Up 5 minutes (Paused)");
     } else {
         item->state = RUNNING;
         strcpy(item->status, "Up 1 second");

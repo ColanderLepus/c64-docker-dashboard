@@ -24,6 +24,7 @@ export const LIST_HEIGHT = 17;
 export const PAGE_HEIGHT = 20;
 export const STATUS = 20;
 export const MESSAGE = 21;
+export const KEYS = 23;
 
 // Colors
 export const WHITE = 1;

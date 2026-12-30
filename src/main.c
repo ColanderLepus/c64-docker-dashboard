@@ -27,8 +27,8 @@
 #define INPUT_ROW 5
 #define HELP_ROW 7
 
-/* How often to look again at containers that are starting */
-#define UPDATE_SECONDS 5
+/* How often to look again at containers that are starting or unhealthy */
+#define UPDATE_SECONDS 1
 
 static struct container_list list;
 
@@ -88,13 +88,17 @@ static void draw_list(void) {
     draw_status();
 }
 
+static void show_list_keys(void) {
+    show_keys(" S start/stop I info  R refresh  Q quit", " T restart    L logs  A address  M more");
+}
+
 /* Draws the whole screen, except for the messages. */
 static void draw_screen(void) {
     clrscr();
     draw_title();
     memset(SCREEN + LINE_ROW * SCREEN_WIDTH, LINE, SCREEN_WIDTH);
     memset(COLORS + LINE_ROW * SCREEN_WIDTH, COLOR_LIGHTBLUE, SCREEN_WIDTH);
-    show_keys(" S start/stop I info  R refresh  Q quit", " T restart    L logs  A address");
+    show_list_keys();
     draw_list();
 }
 
@@ -159,6 +163,17 @@ static void find_selected(void) {
     if (selected >= NEW_LIST->count) selected = NEW_LIST->count ? NEW_LIST->count - 1 : 0;
 }
 
+/* Shows the list after containers came or went. */
+static void show_list(void) {
+    if (top + LIST_HEIGHT > list.count) {
+        top = (list.count > LIST_HEIGHT) ? list.count - LIST_HEIGHT : 0;
+    }
+    scroll_to_selected();
+    draw_title();
+    draw_list();
+    show_note();
+}
+
 static void refresh(void) {
     if (!demo) {
         show_message(COLOR_LIGHTBLUE, "loading...", "");
@@ -173,14 +188,7 @@ static void refresh(void) {
         list.more = NEW_LIST->more;
         memcpy(list.items, NEW_LIST->items, list.count * sizeof(struct container));
     }
-
-    if (top + LIST_HEIGHT > list.count) {
-        top = (list.count > LIST_HEIGHT) ? list.count - LIST_HEIGHT : 0;
-    }
-    scroll_to_selected();
-    draw_title();
-    draw_list();
-    show_note();
+    show_list();
 }
 
 /* Fetches one container again. Returns 0 if it had to refresh the whole list: then the
@@ -196,35 +204,47 @@ static unsigned char update(unsigned char index) {
     return 1;
 }
 
-/* Updates the containers that are starting, until a key is pressed. */
-static void update_starting(void) {
-    unsigned char i;
+/* Updates the containers that are starting or unhealthy, until a key is pressed. Docker
+   calls a container unhealthy after a pause too, until its next health check. */
+static void update_health(void) {
+    unsigned char i, state;
 
     for (i = 0; i < list.count && !kbhit(); ++i) {
-        if (list.items[i].state == STARTING && !update(i)) return;
+        state = list.items[i].state;
+        if ((state == STARTING || state == UNHEALTHY) && !update(i)) return;
     }
 }
 
-/* Does "start", "stop" or "restart" with the selected container, which has the given
-   state on the screen meanwhile. All but "start" ask first. */
+/* Takes the selected container out of the list. */
+static void remove_selected(void) {
+    struct container *item = &list.items[selected];
+
+    --list.count;
+    memmove(item, item + 1, (list.count - selected) * sizeof(struct container));
+    if (selected == list.count && selected > 0) --selected;
+    show_list();
+}
+
+/* Asks whether to do this with the selected container. */
+static unsigned char confirm(const char *action) {
+    show_message(COLOR_YELLOW, "", "");
+    line_start(MESSAGE_ROW, 0);
+    line_add(action);
+    line_add(" ");
+    line_add(list.items[selected].name);
+    line_add("? y/n");
+    line_end(COLOR_YELLOW);
+    if (cgetc() == 'y') return 1;
+    show_note();
+    return 0;
+}
+
+/* Does something with the selected container, which has the given state on the screen
+   meanwhile. The actions are those of docker_act(). */
 static void act(const char *action, unsigned char state) {
     struct container *item = &list.items[selected];
     unsigned char old_state = item->state;
     unsigned char done = 1;
-
-    if (state != STARTING) {
-        show_message(COLOR_YELLOW, "", "");
-        line_start(MESSAGE_ROW, 0);
-        line_add(action);
-        line_add(" ");
-        line_add(item->name);
-        line_add("? y/n");
-        line_end(COLOR_YELLOW);
-        if (cgetc() != 'y') {
-            show_note();
-            return;
-        }
-    }
 
     show_message(COLOR_LIGHTBLUE, "working...", "");
     item->state = state;
@@ -239,10 +259,41 @@ static void act(const char *action, unsigned char state) {
     if (!done) {
         draw_container(selected);
         show_error();
+    } else if (state == REMOVING) {
+        remove_selected();
     } else if (update(selected)) {
         show_note();
     } else if (outdated) {
         draw_container(selected); /* as it was: the new state is not known */
+    }
+}
+
+/* The actions that have no key of their own. It shows only what is possible: Docker does not
+   remove a container that is up. Every other key goes back. */
+static void open_menu(void) {
+    unsigned char state = list.items[selected].state;
+    char key;
+
+    if (state > RESTARTING) {
+        show_keys(" D remove", " RUN/STOP back");
+    } else if (state == PAUSED) {
+        show_keys(" P resume   K kill", " RUN/STOP back");
+    } else {
+        show_keys(" P pause    K kill", " RUN/STOP back");
+    }
+    key = cgetc();
+    show_list_keys();
+
+    if (state > RESTARTING) {
+        if (key == 'd' && confirm("remove")) act("remove", REMOVING);
+    } else if (key == 'k') {
+        if (confirm("kill")) act("kill", STOPPING);
+    } else if (key == 'p') {
+        if (state == PAUSED) {
+            act("unpause", RUNNING);
+        } else {
+            act("pause", PAUSED);
+        }
     }
 }
 
@@ -312,13 +363,13 @@ static unsigned char load_address(void) {
     return config_load(text, sizeof(text)) && docker_set_address(text);
 }
 
-/* Waits for a key, and keeps an eye on starting containers meanwhile. */
+/* Waits for a key, and keeps an eye on the health of containers meanwhile. */
 static char wait_key(void) {
     unsigned int start = (unsigned int)clock();
 
     while (!kbhit()) {
         if (!outdated && (unsigned int)clock() - start >= UPDATE_SECONDS * TICKS_PER_SECOND) {
-            update_starting();
+            update_health();
             start = (unsigned int)clock();
         }
     }
@@ -353,14 +404,17 @@ int main(void) {
                 break;
             case 's':
                 if (!list.count) break;
-                if (list.items[selected].state <= RESTARTING) {
-                    act("stop", STOPPING);
-                } else {
+                if (list.items[selected].state > RESTARTING) {
                     act("start", STARTING);
+                } else if (confirm("stop")) {
+                    act("stop", STOPPING);
                 }
                 break;
             case 't':
-                if (list.count) act("restart", RESTARTING);
+                if (list.count && confirm("restart")) act("restart", RESTARTING);
+                break;
+            case 'm':
+                if (list.count) open_menu();
                 break;
             case 'r':
                 refresh();

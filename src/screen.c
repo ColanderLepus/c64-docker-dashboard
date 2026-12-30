@@ -8,14 +8,14 @@
 static unsigned char *line;
 static unsigned char length;  /* what is drawn so far */
 static unsigned char reverse; /* added to each screen code */
-static unsigned char right;   /* where the part at the right starts, or 0 */
+static unsigned char right;   /* where the part at the right starts */
 static unsigned char right_color;
 
 void line_start(unsigned char row, unsigned char reverse_or_0) {
     line = SCREEN + row * SCREEN_WIDTH;
     length = 0;
     reverse = reverse_or_0;
-    right = 0;
+    right = SCREEN_WIDTH;
 }
 
 void line_add(const char *text) {
@@ -48,8 +48,8 @@ void line_right(unsigned char color, const char *text) {
 void line_end(unsigned char color) {
     fill_to(SCREEN_WIDTH);
     line += COLORS - SCREEN;
-    memset(line, color, SCREEN_WIDTH);
-    if (right) memset(line + right, right_color, SCREEN_WIDTH - right);
+    memset(line, color, right);
+    memset(line + right, right_color, SCREEN_WIDTH - right);
 }
 
 static void draw_line(unsigned char row, unsigned char reverse_or_0, unsigned char color,

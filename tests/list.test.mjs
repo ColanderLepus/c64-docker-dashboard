@@ -46,7 +46,7 @@ test("shows the containers, and how many are up", () => {
         "",
         "",
         " S start/stop I info  R refresh  Q quit",
-        " T restart    L logs  A address",
+        " T restart    L logs  A address  M more",
     );
 });
 
@@ -163,7 +163,7 @@ test("keeps the same container selected after a refresh", () => {
 test("does nothing without a container", () => {
     const { c64, docker } = start();
     docker.requests = [];
-    for (const key of ["s", "t", "i", "l", UP, DOWN]) c64.press(key);
+    for (const key of ["s", "t", "i", "l", "m", UP, DOWN]) c64.press(key);
     expectMessage(c64, "no containers");
     assert.deepEqual(docker.requests, []);
 });
@@ -180,20 +180,31 @@ test("looks again at a container that is starting, until it is up", () => {
     web.Status = "Up 3 days";
 
     docker.requests = [];
-    c64.wait(6);
+    c64.wait(1.5);
     const filter = encodeURIComponent(JSON.stringify({ id: [db.Id.slice(0, 12)] }));
     const url = `/containers/json?limit=1&filters=${filter}`;
     assert.deepEqual(docker.requests, [`GET ${url}`]);
     expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "starting"));
 
     db.Status = "Up 9 seconds (healthy)";
-    c64.wait(5);
+    c64.wait(1.5);
     expectRows(c64, FIRST, listRow("web", "running"), listRow("db", "running"));
     expectRows(c64, STATUS, "Up 2 days"); // that of the other container is left alone
 
     docker.requests = [];
-    c64.wait(11);
+    c64.wait(3);
     assert.deepEqual(docker.requests, []);
+});
+
+test("does not flicker when it looks again at a container", () => {
+    const { c64, docker } = start({
+        containers: [container("web", { Status: "Up 2 days (unhealthy)" })],
+    });
+    docker.requests = [];
+    while (docker.requests.length < 2) {
+        c64.step();
+        assert.equal(c64.color(FIRST, 38), LIGHT_RED);
+    }
 });
 
 test("quits to BASIC", () => {

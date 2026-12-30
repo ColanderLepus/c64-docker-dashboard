@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 
 const SHORT_ID = /^[0-9a-f]{12}$/;
+const UP_STATES = ["running", "paused", "restarting"];
 
 export class Docker {
     constructor(containers = [], address = "10.0.0.10:2375") {
@@ -11,6 +12,7 @@ export class Docker {
         this.requests = []; // for example "POST /containers/0123456789ab/stop"
 
         this.statusAfterStart = "Up Less than a second";
+        this.withHealthCheck = new Set(); // the containers that had one before a pause
         this.logs = []; // the lines of every container
         this.hasTerminal = false; // logs are sent as they are then
 
@@ -51,40 +53,82 @@ export class Docker {
 
     // The bytes that answer a request over a plain connection, or null if there are none
     request(text) {
-        const [, method, id, what] =
-            text.match(/^(GET|POST) \/containers\/([^/]+)\/(\S+) HTTP\/1\.0\r\n\r\n$/) ?? [];
+        const [, method, path] = text.match(/^([A-Z]+) (\S+) HTTP\/1\.0\r\n\r\n$/) ?? [];
+        const [, id, what] = path?.match(/^\/containers\/([^/]+)(?:\/(.+))?$/) ?? [];
         if (!SHORT_ID.test(id)) throw new Error(`Sent the request ${JSON.stringify(text)}`);
-        this.requests.push(`${method} /containers/${id}/${what}`);
+        this.requests.push(`${method} ${path}`);
         if (this.isSilent) return null;
         if (this.hangsUp) return Buffer.alloc(0);
         if (this.refusal) return errorResponse(this.refusal.status, this.refusal.message);
 
         const container = this.containers.find((other) => other.Id.startsWith(id));
         if (!container) return errorResponse("404 Not Found", `No such container: ${id}`);
-        if (method === "POST") return response(this.act(container, what));
-        if (what !== "logs?stdout=1&stderr=1&tail=100") throw new Error(`Requested ${what}`);
-        return response("200 OK", this.encodeLogs());
+        if (method === "POST") return this.act(container, what);
+        if (method === "DELETE" && !what) return this.remove(container);
+        if (method === "GET" && what === "logs?stdout=1&stderr=1&tail=100") {
+            return response("200 OK", this.encodeLogs());
+        }
+        throw new Error(`Sent the request ${method} ${path}`);
     }
 
     act(container, action) {
-        const isRunning = container.State === "running";
+        const id = container.Id;
+        const isUp = UP_STATES.includes(container.State);
+        const isPaused = container.State === "paused";
         switch (action) {
-            case "stop":
-                if (!isRunning) return "304 Not Modified";
-                container.State = "exited";
-                container.Status = "Exited (0) Less than a second ago";
-                return "204 No Content";
             case "start":
-                if (isRunning) return "304 Not Modified";
-                break;
+                if (isPaused) {
+                    return conflict("cannot start a paused container, try unpause instead");
+                }
+                if (isUp) return response("304 Not Modified");
+                return this.change(container, "running", this.statusAfterStart);
             case "restart":
-                break;
-            default:
-                throw new Error(`Docker does not know the action "${action}"`);
+                return this.change(container, "running", this.statusAfterStart);
+            case "stop":
+                if (!isUp) return response("304 Not Modified");
+                return this.change(container, "exited", "Exited (0) Less than a second ago");
+            case "kill":
+                if (!isUp) {
+                    return conflict(`cannot kill container: ${id}: container ${id} is not running`);
+                }
+                return this.change(container, "exited", "Exited (137) Less than a second ago");
+            case "pause":
+                if (!isUp) return conflict(`container ${id} is not running`);
+                if (isPaused) return conflict(`container ${id} is already paused`);
+                if (/health/.test(container.Status)) this.withHealthCheck.add(container);
+                return this.change(container, "paused", `${upTime(container)} (Paused)`);
+            case "unpause":
+                if (!isPaused) {
+                    const message = `Container ${id} is not paused`;
+                    return errorResponse("500 Internal Server Error", message);
+                }
+                // Docker calls it unhealthy until the next health check, up to 30 seconds later
+                return this.change(
+                    container,
+                    "running",
+                    upTime(container) + (this.withHealthCheck.has(container) ? " (unhealthy)" : ""),
+                );
         }
-        container.State = "running";
-        container.Status = this.statusAfterStart;
-        return "204 No Content";
+        throw new Error(`Docker does not know the action "${action}"`);
+    }
+
+    change(container, state, status) {
+        container.State = state;
+        container.Status = status;
+        return response("204 No Content");
+    }
+
+    remove(container) {
+        const { State, Names } = container;
+        if (UP_STATES.includes(State)) {
+            const reason =
+                State === "paused"
+                    ? "container is paused and must be unpaused first"
+                    : `container is ${State}: stop the container before removing or force remove`;
+            return conflict(`cannot remove container "${Names[0]}": ${reason}`);
+        }
+        this.containers = this.containers.filter((other) => other !== container);
+        return response("204 No Content");
     }
 
     // Without a terminal, each line is in a frame: its source, three zeros, and its length.
@@ -116,6 +160,9 @@ function response(status, body = "") {
 function errorResponse(status, message) {
     return response(status, message === undefined ? "" : JSON.stringify({ message }) + "\n");
 }
+
+const upTime = (container) => container.Status.replace(/ \(.*\)$/, "");
+const conflict = (message) => errorResponse("409 Conflict", message);
 
 // A container as Docker describes it, which is up unless "details" say something else
 export function container(name, details = {}) {

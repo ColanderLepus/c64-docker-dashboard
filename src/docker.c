@@ -538,8 +538,8 @@ static void close_connection(void) {
     uci_run();
 }
 
-/* Sends a request about a container, and waits for the first block of the answer.
-   Returns its length, or 0 if there is no answer or if Docker refused. */
+/* Sends a request about a container, or about a part of it, and waits for the first block
+   of the answer. Returns its length, or 0 if there is no answer or if Docker refused. */
 static unsigned char send_request(const char *method, const struct container *item,
                                   const char *what) {
     unsigned char len = 0;
@@ -550,7 +550,7 @@ static unsigned char send_request(const char *method, const struct container *it
     uci_text(method);
     uci_text(" /containers/");
     uci_text(item->id);
-    uci_byte('/');
+    if (*what) uci_byte('/');
     uci_text(what);
     uci_text(" HTTP/1.0");
     uci_byte(0x0D); /* not "\r\n", which cc65 turns into PETSCII */
@@ -567,12 +567,16 @@ static unsigned char send_request(const char *method, const struct container *it
 }
 
 unsigned char docker_act(const struct container *item, const char *action) {
-    unsigned char done;
+    unsigned char len;
 
     if (!open_connection()) return 0;
-    done = send_request("POST", item, action) != 0;
+    if (strcmp(action, "remove") == 0) {
+        len = send_request("DELETE", item, "");
+    } else {
+        len = send_request("POST", item, action);
+    }
     close_connection();
-    return done;
+    return len != 0;
 }
 
 /* Adds a part of the logs, in uci_reply[], to the text. Unless the container has a
