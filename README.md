@@ -10,7 +10,6 @@ The C64 talks directly to the Docker Engine API over your local network. There i
 
 - A Commodore 64 Ultimate with firmware 1.2 or later. Tested with 1.2.1. Other Ultimate products need firmware 3.15 or later and are untested.
 - A Docker server whose [API is available over TCP](https://docs.docker.com/engine/daemon/remote-access/) to the C64, without TLS.
-- [cc65](https://cc65.github.io/) to build the program.
 
 ## Set up the C64
 
@@ -19,7 +18,17 @@ In the Ultimate's settings, enable:
 - **Command Interface**, which the program uses to reach the network. In firmware 1.2 it is on the Memory page.
 - **Web Remote Control Service**, if you want to send the program to the C64 from your PC or take screenshots.
 
-## Build and run
+## Run
+
+Download the disk image `dockman64.d64` from the [latest release](https://github.com/ColanderLepus/c64-docker-dashboard/releases/latest).
+
+Mount the image on the Ultimate and start the program from it. The first time, it asks for the address of your Docker server and saves it in `dockman64.cfg` on the same disk. Each disk can have its own server.
+
+A program that is started directly from a USB folder can't save the address, because the firmware doesn't tell it which folder it is in.
+
+## Build
+
+To build the program yourself, you need [cc65](https://cc65.github.io/):
 
 ```bash
 cl65 -t c64 -Osr -Cl -o dockman64.prg src/main.c src/config.c src/demo.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
@@ -30,10 +39,6 @@ Put the program on a disk image, for example with `c1541` from the VICE emulator
 ```bash
 c1541 -format dockman64,64 d64 dockman64.d64 -write dockman64.prg dockman64
 ```
-
-Mount the image on the Ultimate and start the program from it. The first time, it asks for the address of your Docker server and saves it in `dockman64.cfg` on the same disk. Each disk can have its own server.
-
-A program that is started directly from a USB folder can't save the address, because the firmware doesn't tell it which folder it is in.
 
 You can also send the program over the network with [Node.js](https://nodejs.org/) 18 or later. It then uses the disk in drive 8 for the address.
 
