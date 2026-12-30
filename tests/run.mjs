@@ -67,7 +67,7 @@ function build() {
         compiler,
         [
             ...["-t", "c64", "-m", "map.txt", "-o", "dockman64.prg"],
-            ...(config.compilerFlags?.match(/\S+/g) ?? []),
+            ...config.compilerFlags,
             ...config.sources,
         ],
         { cwd: buildFolder, stdio: "inherit" },

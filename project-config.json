@@ -16,6 +16,6 @@
     "definitions": [],
     "includes": [],
     "args": [],
-    "compilerFlags": "-Osr -Cl",
+    "compilerFlags": ["-Osr", "-Cl"],
     "compiler": ""
 }
