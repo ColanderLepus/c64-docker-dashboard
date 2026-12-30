@@ -13,17 +13,15 @@
 
 #include "config.h"
 #include "docker.h"
+#include "screen.h"
 #include "uci.h"
+#include "view.h"
 
-/* Screen layout */
-#define SCREEN_WIDTH 40
-#define TITLE_ROW 0
+/* Screen layout, between the rows in screen.h */
 #define LIST_ROW 2
 #define LIST_HEIGHT 17
 #define LINE_ROW 19
 #define STATUS_ROW 20
-#define MESSAGE_ROW 21 /* and the one below */
-#define KEYS_ROW 23    /* and the one below */
 
 /* The screen to change the address */
 #define PROMPT_ROW 3
@@ -32,12 +30,6 @@
 
 /* How often to look again at containers that are starting */
 #define UPDATE_SECONDS 5
-
-#define KEY_STOP 3
-#define KEY_RETURN 13
-#define KEY_DOWN 17
-#define KEY_DELETE 20
-#define KEY_UP 145
 
 /* A refresh fills the list that is not shown, so that a failed one leaves the
    screen as it was. */
@@ -48,37 +40,6 @@ static unsigned char outdated; /* the last refresh failed */
 static unsigned char selected; /* index in the list */
 static unsigned char top;      /* index of the container on the first row */
 static unsigned char demo;
-
-static void clear_to(unsigned char column) {
-    cclear(column - wherex());
-}
-
-/* Puts the text at the right edge, with one space after it, and clears the gap
-   before it. */
-static void put_right(unsigned char color, const char *text) {
-    clear_to(SCREEN_WIDTH - 1 - strlen(text));
-    textcolor(color);
-    cputs(text);
-    cputc(' ');
-}
-
-static void show_line(unsigned char row, unsigned char color, const char *text) {
-    textcolor(color);
-    cputsxy(0, row, text);
-    if (strlen(text) < SCREEN_WIDTH) clear_to(SCREEN_WIDTH); /* else already on the next row */
-}
-
-static void show_message(unsigned char color, const char *text, const char *hint) {
-    show_line(MESSAGE_ROW, color, text);
-    show_line(MESSAGE_ROW + 1, COLOR_YELLOW, hint);
-}
-
-static void draw_keys(const char *first, const char *second) {
-    revers(1);
-    show_line(KEYS_ROW, COLOR_LIGHTBLUE, first);
-    show_line(KEYS_ROW + 1, COLOR_LIGHTBLUE, second);
-    revers(0);
-}
 
 /* What the list says about a container. Docker calls it "running" even while its
    health check has not passed yet, or fails. */
@@ -265,7 +226,7 @@ static void draw_screen(void) {
     draw_title();
     textcolor(COLOR_LIGHTBLUE);
     chlinexy(0, LINE_ROW, SCREEN_WIDTH);
-    draw_keys(" S start/stop   T restart   R refresh", " A address      Q quit");
+    draw_keys(" S start/stop I info  R refresh  Q quit", " T restart    L logs  A address");
 }
 
 /* Lets the user type the address. Returns 0 if they cancelled. */
@@ -348,6 +309,8 @@ static char wait_key(void) {
 }
 
 int main(void) {
+    char key;
+
     bordercolor(COLOR_BLACK);
     bgcolor(COLOR_BLACK);
     clrscr();
@@ -362,7 +325,8 @@ int main(void) {
     }
 
     for (;;) {
-        switch (wait_key()) {
+        key = wait_key();
+        switch (key) {
             case KEY_DOWN:
                 if (selected + 1 < shown->count) select_container(selected + 1);
                 break;
@@ -382,6 +346,13 @@ int main(void) {
                 break;
             case 'r':
                 refresh();
+                break;
+            case 'i':
+            case 'l':
+                if (!shown->count) break;
+                view_container(&shown->items[selected], key, demo);
+                draw_screen();
+                draw_list();
                 break;
             case 'a':
                 if (!demo && !change_address()) {

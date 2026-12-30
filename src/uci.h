@@ -5,7 +5,7 @@
 #define TICKS_PER_SECOND 60 /* of clock(), on the C64 */
 
 /* The answer to the last uci_run(). A longer reply is cut to fit. */
-extern unsigned char uci_reply[80];
+extern unsigned char uci_reply[255];
 extern unsigned char uci_reply_len;
 extern char uci_status[40]; /* in PETSCII */
 
@@ -14,6 +14,7 @@ extern unsigned char uci_timed_out;
 
 /* cc65 stores strings as PETSCII, but the network speaks ASCII. */
 unsigned char to_petscii(unsigned char ascii);
+unsigned char to_ascii(unsigned char petscii);
 
 /* Is there a command interface at all? Not in VICE, or when it is disabled. */
 unsigned char uci_present(void);

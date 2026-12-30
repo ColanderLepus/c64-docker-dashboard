@@ -44,8 +44,15 @@ unsigned char docker_update(struct container *item);
    that failed. */
 unsigned char docker_act(const struct container *item, const char *action);
 
+/* These add the details of a container, or the end of its logs, to the text in
+   text.h. They return 0 if that failed. */
+unsigned char docker_info(const struct container *item);
+unsigned char docker_logs(const struct container *item);
+
 /* The same with made-up containers, to work on the screen in VICE. */
 void demo_load(struct container_list *list);
 void demo_act(unsigned char index, const char *action);
+unsigned char demo_info(const struct container *item);
+unsigned char demo_logs(void);
 
 #endif

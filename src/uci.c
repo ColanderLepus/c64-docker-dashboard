@@ -29,14 +29,15 @@
 #define STATE_STATUS_AV 0x40
 #define STATE_REPLY_AV 0x80
 
-unsigned char uci_reply[80];
+unsigned char uci_reply[255];
 unsigned char uci_reply_len;
 char uci_status[40];
 unsigned char uci_timed_out;
 
-static unsigned char to_ascii(unsigned char c) {
+unsigned char to_ascii(unsigned char c) {
     if (c >= 0x41 && c <= 0x5A) return c + 0x20; /* a-z */
     if (c >= 0xC1 && c <= 0xDA) return c - 0x80; /* A-Z */
+    if (c == '_') return 0x5F;
     return c;
 }
 
