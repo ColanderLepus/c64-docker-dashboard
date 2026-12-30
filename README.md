@@ -22,7 +22,7 @@ In the Ultimate's settings, enable:
 ## Build and run
 
 ```bash
-cl65 -t c64 -o dockman64.prg src/main.c src/config.c src/demo.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
+cl65 -t c64 -Osr -Cl -o dockman64.prg src/main.c src/config.c src/demo.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
 ```
 
 Put the program on a disk image, for example with `c1541` from the VICE emulator:
@@ -67,9 +67,9 @@ In the VICE emulator, which has no command interface, the program shows made-up 
 
 Stop and restart ask for confirmation first.
 
-On the information and log pages, the cursor keys scroll, F1 and F7 go a page up or down, R loads the page again, and RUN/STOP goes back to the list. Long log lines continue on the next row, and the last 200 rows are kept.
+On the information and log pages, the cursor keys scroll, F1 and F7 go a page up or down, R loads the page again, and RUN/STOP goes back to the list, also while a log is still loading. Long log lines continue on the next row, and the last 200 rows are kept.
 
-The line below the list shows Docker's full status for the selected container. A container that is waiting for its first health check is shown as `starting`, and is checked again every 5 seconds. Other changes appear when you refresh the list or start, stop or restart a container.
+The line below the list shows Docker's full status for the selected container. A container that is waiting for its first health check is shown as `starting`, and is checked again every 5 seconds. Other changes appear when you refresh the list. Starting, stopping or restarting a container updates only that one.
 
 The list holds up to 64 containers.
 
@@ -87,7 +87,7 @@ It works for any program that shows text in the C64's own characters. It can't c
 
 The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, through its command interface at `$DF1C`-`$DF1F`. Two details shaped the code:
 
-- **The list is fetched four containers at a time.** The firmware accepts at most 16 KB and 1000 JSON values per response, and a dozen containers can already exceed that.
+- **The list is fetched four containers at a time.** The firmware accepts at most 16 KB and 1000 JSON values per response, and a dozen containers can already exceed that. If four are still too much, because of a lot of labels or ports, they are fetched one by one.
 - **Start, stop, restart and logs use a plain TCP connection.** Docker answers the first three without any content, and some firmware versions may wait for that content forever. Logs are not JSON, and can be longer than 16 KB.
 
 | File | Contents |

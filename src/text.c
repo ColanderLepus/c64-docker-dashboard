@@ -3,19 +3,14 @@
 #include <c64.h>
 #include <string.h>
 
-#include "screen.h"
 #include "uci.h"
 
-#define SCREEN ((unsigned char *)0x0400)
-#define COLORS ((unsigned char *)0xD800)
-
-#define BLANK 0x20
 #define NO_COLUMN 0xFF /* the next character starts a new row */
 
 unsigned char text_count;
+unsigned char text_rows[TEXT_ROWS][SCREEN_WIDTH];
 
-static unsigned char rows[TEXT_ROWS][SCREEN_WIDTH]; /* in screen codes */
-static unsigned char next;                          /* the oldest row, once all are in use */
+static unsigned char next; /* the oldest row, once all are in use */
 static unsigned char *current;
 static unsigned char column;
 static unsigned char wrap_indent;
@@ -23,28 +18,13 @@ static unsigned char wrap_indent;
 /* Logs can have color codes: ESC [ numbers letter */
 static enum { NO_ESCAPE, ESCAPE_START, ESCAPE_CODE } escape;
 
-/* The C64 lacks some characters, which get the closest one that it has. */
-static unsigned char to_screen_code(unsigned char ascii) {
-    if (ascii >= 0x61 && ascii <= 0x7A) return ascii - 0x60; /* a-z */
-    if (ascii >= 0x20 && ascii <= 0x5A && ascii != 0x40) return ascii;
-    switch (ascii) {
-        case 0x40: return 0x00; /* @ */
-        case 0x5B:              /* [ */
-        case 0x7B: return 0x1B; /* { */
-        case 0x5C: return 0x2F; /* \ */
-        case 0x5D:              /* ] */
-        case 0x7D: return 0x1D; /* } */
-        case 0x5E: return 0x1E; /* ^ */
-        case 0x5F: return 0x64; /* _ */
-        case 0x60: return 0x27; /* ` */
-        case 0x7C: return 0x5D; /* | */
-        case 0x7E: return 0x2D; /* ~ */
-    }
-    return 0x3F; /* ? */
-}
+/* The screen codes of [ \ ] ^ _ ` and of { | } ~, or of the closest character that
+   the C64 has. */
+static const unsigned char codes_5b[] = {0x1B, 0x2F, 0x1D, 0x1E, 0x64, 0x27};
+static const unsigned char codes_7b[] = {0x1B, 0x5D, 0x1D, 0x2D};
 
 static void new_row(unsigned char indent) {
-    current = rows[next];
+    current = text_rows[next];
     memset(current, BLANK, SCREEN_WIDTH);
     if (++next == TEXT_ROWS) next = 0;
     if (text_count < TEXT_ROWS) ++text_count;
@@ -59,52 +39,86 @@ void text_clear(unsigned char indent) {
     escape = NO_ESCAPE;
 }
 
-void text_put(unsigned char ascii) {
-    if (escape == ESCAPE_START) {
-        escape = (ascii == 0x5B) ? ESCAPE_CODE : NO_ESCAPE;
-        return;
-    }
-    if (escape == ESCAPE_CODE) {
-        if (ascii >= 0x40) escape = NO_ESCAPE;
-        return;
-    }
-    if (ascii == 0x0A) {
-        if (column == NO_COLUMN) new_row(0); /* an empty line */
-        column = NO_COLUMN;
-        return;
-    }
-    if (ascii == 0x1B) {
-        escape = ESCAPE_START;
-        return;
-    }
-    if (ascii == 0x09) ascii = 0x20;                              /* tab */
-    if (ascii < 0x20 || (ascii >= 0x7F && ascii < 0xC0)) return; /* also the rest of a UTF-8 character */
+/* Adds an ASCII character. Logs have thousands of them, so it is in a variable: a
+   parameter would take almost as long as all of this. */
+static unsigned char c;
 
-    if (column == NO_COLUMN) {
-        new_row(0);
-    } else if (column == SCREEN_WIDTH) {
-        new_row(wrap_indent);
+static void add_character(void) {
+    if (escape != NO_ESCAPE) {
+        if (escape == ESCAPE_START) {
+            escape = (c == 0x5B) ? ESCAPE_CODE : NO_ESCAPE;
+        } else if (c >= 0x40) {
+            escape = NO_ESCAPE;
+        }
+        return;
     }
-    current[column] = to_screen_code(ascii);
+
+    if (c < 0x20) {
+        if (c == 0x0A) {
+            if (column == NO_COLUMN) new_row(0); /* an empty line */
+            column = NO_COLUMN;
+            return;
+        }
+        if (c == 0x1B) escape = ESCAPE_START;
+        if (c != 0x09) return;
+        c = BLANK; /* tab */
+    } else if (c >= 0x5B) {
+        if (c <= 0x60) {
+            c = codes_5b[c - 0x5B];
+        } else if (c <= 0x7A) {
+            c -= 0x60; /* a-z */
+        } else if (c <= 0x7E) {
+            c = codes_7b[c - 0x7B];
+        } else if (c < 0xC0) {
+            return; /* the rest of a UTF-8 character */
+        } else {
+            c = 0x3F; /* its first byte, as "?" */
+        }
+    } else if (c == 0x40) {
+        c = 0x00; /* @ */
+    }
+
+    if (column >= SCREEN_WIDTH) new_row(column == NO_COLUMN ? 0 : wrap_indent);
+    current[column] = c;
     ++column;
 }
 
 void text_add(const char *text) {
-    for (; *text; ++text) text_put(*text == '\n' ? 0x0A : to_ascii(*text));
+    for (; *text; ++text) {
+        c = *text;
+        TO_ASCII(c)
+        if (c == '\n') c = 0x0A;
+        add_character();
+    }
 }
 
-void text_show(unsigned char index, unsigned char screen_row) {
-    unsigned int offset = screen_row * SCREEN_WIDTH;
+void text_add_reply(unsigned char start, unsigned char end) {
+    unsigned char i = start;
+    unsigned char last = end; /* faster to read than a parameter */
+
+    for (; i != last; ++i) {
+        c = uci_reply[i];
+        add_character();
+    }
+}
+
+void text_show(unsigned char index, unsigned char screen_row, unsigned char height) {
+    unsigned char *screen = SCREEN + screen_row * SCREEN_WIDTH;
+    unsigned char *from;
     unsigned int row = index;
+    unsigned char i;
     unsigned char color = COLOR_WHITE;
 
-    if (index >= text_count) {
-        memset(SCREEN + offset, BLANK, SCREEN_WIDTH);
-        return;
-    }
     if (text_count == TEXT_ROWS) row += next;
     if (row >= TEXT_ROWS) row -= TEXT_ROWS;
-    if (wrap_indent && rows[row][0] != BLANK) color = COLOR_LIGHTBLUE;
-    memcpy(SCREEN + offset, rows[row], SCREEN_WIDTH);
-    memset(COLORS + offset, color, SCREEN_WIDTH);
+    from = text_rows[row];
+
+    for (i = 0; i != height && index + i != text_count; ++i) {
+        if (wrap_indent) color = (*from == BLANK) ? COLOR_WHITE : COLOR_LIGHTBLUE;
+        memcpy(screen, from, SCREEN_WIDTH);
+        memset(screen + (COLORS - SCREEN), color, SCREEN_WIDTH);
+        screen += SCREEN_WIDTH;
+        from += SCREEN_WIDTH;
+        if (from == text_rows[TEXT_ROWS]) from = text_rows[0];
+    }
 }

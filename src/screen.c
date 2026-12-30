@@ -1,24 +1,74 @@
 #include "screen.h"
 
 #include <c64.h>
-#include <conio.h>
+#include <stdlib.h>
 #include <string.h>
 
-void clear_to(unsigned char column) {
-    cclear(column - wherex());
+/* The row that is being drawn */
+static unsigned char *line;
+static unsigned char length;  /* what is drawn so far */
+static unsigned char reverse; /* added to each screen code */
+static unsigned char right;   /* where the part at the right starts, or 0 */
+static unsigned char right_color;
+
+void line_start(unsigned char row, unsigned char reverse_or_0) {
+    line = SCREEN + row * SCREEN_WIDTH;
+    length = 0;
+    reverse = reverse_or_0;
+    right = 0;
 }
 
-void put_right(unsigned char color, const char *text) {
-    clear_to(SCREEN_WIDTH - 1 - strlen(text));
-    textcolor(color);
-    cputs(text);
-    cputc(' ');
+void line_add(const char *text) {
+    const char *next = text; /* a local variable is faster to read than a parameter */
+    unsigned char c;
+
+    while (length != SCREEN_WIDTH && (c = *next) != 0) {
+        if (c >= 0x40) c -= 0x40; /* PETSCII to screen code */
+        if (c >= 0x80) c -= 0x40;
+        c |= reverse;
+        line[length] = c;
+        ++length;
+        ++next;
+    }
+}
+
+static void fill_to(unsigned char column) {
+    memset(line + length, BLANK | reverse, column - length);
+    length = column;
+}
+
+void line_right(unsigned char color, const char *text) {
+    right = SCREEN_WIDTH - 1 - strlen(text);
+    right_color = color;
+    if (length >= right) length = right - 1;
+    fill_to(right);
+    line_add(text);
+}
+
+void line_end(unsigned char color) {
+    fill_to(SCREEN_WIDTH);
+    line += COLORS - SCREEN;
+    memset(line, color, SCREEN_WIDTH);
+    if (right) memset(line + right, right_color, SCREEN_WIDTH - right);
+}
+
+static void draw_line(unsigned char row, unsigned char reverse_or_0, unsigned char color,
+                      const char *text) {
+    line_start(row, reverse_or_0);
+    line_add(text);
+    line_end(color);
 }
 
 void show_line(unsigned char row, unsigned char color, const char *text) {
-    textcolor(color);
-    cputsxy(0, row, text);
-    if (strlen(text) < SCREEN_WIDTH) clear_to(SCREEN_WIDTH); /* else already on the next row */
+    draw_line(row, 0, color, text);
+}
+
+void show_title(const char *heading, const char *name, const char *right_text) {
+    line_start(TITLE_ROW, REVERSE);
+    line_add(heading);
+    line_add(name);
+    line_right(COLOR_LIGHTBLUE, right_text);
+    line_end(COLOR_LIGHTBLUE);
 }
 
 void show_message(unsigned char color, const char *text, const char *hint) {
@@ -26,9 +76,11 @@ void show_message(unsigned char color, const char *text, const char *hint) {
     show_line(MESSAGE_ROW + 1, COLOR_YELLOW, hint);
 }
 
-void draw_keys(const char *first, const char *second) {
-    revers(1);
-    show_line(KEYS_ROW, COLOR_LIGHTBLUE, first);
-    show_line(KEYS_ROW + 1, COLOR_LIGHTBLUE, second);
-    revers(0);
+void show_keys(const char *first, const char *second) {
+    draw_line(KEYS_ROW, REVERSE, COLOR_LIGHTBLUE, first);
+    draw_line(KEYS_ROW + 1, REVERSE, COLOR_LIGHTBLUE, second);
+}
+
+void append_number(char *text, unsigned int number) {
+    utoa(number, text + strlen(text), 10);
 }

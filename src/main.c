@@ -6,14 +6,13 @@
  */
 #include <c64.h>
 #include <conio.h>
-#include <ctype.h>
-#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 #include "config.h"
 #include "docker.h"
 #include "screen.h"
+#include "text.h"
 #include "uci.h"
 #include "view.h"
 
@@ -31,72 +30,55 @@
 /* How often to look again at containers that are starting */
 #define UPDATE_SECONDS 5
 
-/* A refresh fills the list that is not shown, so that a failed one leaves the
-   screen as it was. */
-static struct container_list lists[2];
-static struct container_list *shown = &lists[0];
-static unsigned char outdated; /* the last refresh failed */
+static struct container_list list;
 
+/* A refresh is loaded into the memory of the information and log pages, which are not
+   open then. It is copied when it is complete, so that a failed one leaves the list as
+   it was. */
+#define NEW_LIST ((struct container_list *)text_rows)
+typedef char new_list_fits[sizeof(list) <= sizeof(text_rows) ? 1 : -1]; /* or it won't compile */
+
+static unsigned char outdated; /* the last refresh failed */
 static unsigned char selected; /* index in the list */
 static unsigned char top;      /* index of the container on the first row */
 static unsigned char demo;
 
-/* What the list says about a container. Docker calls it "running" even while its
-   health check has not passed yet, or fails. */
-static const char *state_text(const struct container *item) {
-    if (strstr(item->status, "(health: starting)")) return "starting";
-    if (strstr(item->status, "(unhealthy)")) return "unhealthy";
-    return item->state;
-}
-
-static unsigned char state_color(const char *state) {
-    if (strcmp(state, "running") == 0) return COLOR_LIGHTGREEN;
-    if (strcmp(state, "exited") == 0 || strcmp(state, "dead") == 0 ||
-        strcmp(state, "unhealthy") == 0) {
-        return COLOR_LIGHTRED;
-    }
-    return COLOR_YELLOW;
-}
+/* In the order of the states in docker.h */
+static const unsigned char state_colors[] = {
+    COLOR_LIGHTGREEN, COLOR_YELLOW,   COLOR_LIGHTRED, COLOR_YELLOW, COLOR_YELLOW, COLOR_LIGHTRED,
+    COLOR_YELLOW,     COLOR_LIGHTRED, COLOR_YELLOW,   COLOR_YELLOW, COLOR_YELLOW,
+};
 
 static void draw_title(void) {
     static char count[12];
     unsigned char i;
     unsigned char running = 0;
 
-    for (i = 0; i < shown->count; ++i) {
-        if (strcmp(shown->items[i].state, "running") == 0) ++running;
+    for (i = 0; i < list.count; ++i) {
+        if (list.items[i].state <= UNHEALTHY) ++running;
     }
-
-    revers(1);
-    textcolor(COLOR_LIGHTBLUE);
-    gotoxy(0, TITLE_ROW);
-    cprintf(" Docker %.22s", demo ? "demo data" : docker_address); /* what fits */
-    sprintf(count, "%u/%u up", running, shown->count);
-    put_right(COLOR_LIGHTBLUE, outdated ? "outdated" : count);
-    revers(0);
-}
-
-static void draw_row(unsigned char index, const char *state) {
-    gotoxy(0, LIST_ROW + index - top);
-    if (index >= shown->count) {
-        cclear(SCREEN_WIDTH);
-        return;
-    }
-    revers(index == selected);
-    textcolor(COLOR_WHITE);
-    cputc(' ');
-    cputs(shown->items[index].name);
-    put_right(state_color(state), state);
-    revers(0);
+    count[0] = 0;
+    append_number(count, running);
+    strcat(count, "/");
+    append_number(count, list.count);
+    strcat(count, " up");
+    show_title(" Docker ", demo ? "demo data" : docker_address, outdated ? "outdated" : count);
 }
 
 static void draw_container(unsigned char index) {
-    draw_row(index, state_text(&shown->items[index]));
+    const struct container *item = &list.items[index];
+
+    line_start(LIST_ROW + index - top, (index == selected && index < list.count) ? REVERSE : 0);
+    if (index < list.count) {
+        line_add(" ");
+        line_add(item->name);
+        line_right(state_colors[item->state], state_names[item->state]);
+    }
+    line_end(COLOR_WHITE);
 }
 
 static void draw_status(void) {
-    show_line(STATUS_ROW, COLOR_WHITE,
-              shown->count ? shown->items[selected].status : "no containers");
+    show_line(STATUS_ROW, COLOR_WHITE, list.count ? list.items[selected].status : "");
 }
 
 static void draw_list(void) {
@@ -106,127 +88,160 @@ static void draw_list(void) {
     draw_status();
 }
 
+/* Draws the whole screen, except for the messages. */
+static void draw_screen(void) {
+    clrscr();
+    draw_title();
+    memset(SCREEN + LINE_ROW * SCREEN_WIDTH, LINE, SCREEN_WIDTH);
+    memset(COLORS + LINE_ROW * SCREEN_WIDTH, COLOR_LIGHTBLUE, SCREEN_WIDTH);
+    show_keys(" S start/stop I info  R refresh  Q quit", " T restart    L logs  A address");
+    draw_list();
+}
+
+/* What there is to say about the list, instead of the last message. */
+static void show_note(void) {
+    const char *note = "";
+
+    if (demo) {
+        note = "no command interface: this is demo data";
+    } else if (list.more) {
+        note = "there are more than fit in this list";
+    } else if (!list.count) {
+        note = "no containers";
+    }
+    show_message(COLOR_YELLOW, note, "");
+}
+
+static void show_error(void) {
+    show_message(COLOR_LIGHTRED, docker_error, docker_hint);
+}
+
 static void scroll_to_selected(void) {
     if (selected < top) top = selected;
     if (selected >= top + LIST_HEIGHT) top = selected - LIST_HEIGHT + 1;
 }
 
+/* Selects the next or the previous container. */
 static void select_container(unsigned char index) {
     unsigned char old_selected = selected;
     unsigned char old_top = top;
+    unsigned int to, from;
 
     selected = index;
     scroll_to_selected();
     if (top != old_top) {
-        draw_list();
-        return;
+        /* The other rows move by one, which is much faster than drawing them all. */
+        to = from = LIST_ROW * SCREEN_WIDTH;
+        if (top > old_top) {
+            from += SCREEN_WIDTH;
+        } else {
+            to += SCREEN_WIDTH;
+        }
+        memmove(SCREEN + to, SCREEN + from, (LIST_HEIGHT - 1) * SCREEN_WIDTH);
+        memmove(COLORS + to, COLORS + from, (LIST_HEIGHT - 1) * SCREEN_WIDTH);
     }
     draw_container(old_selected);
     draw_container(selected);
     draw_status();
 }
 
-/* Finds the selected container in a new list, where it may have moved. If it is
-   gone, the selection stays in the same place. */
-static unsigned char find_selected(const struct container_list *list) {
-    const char *name = shown->items[selected].name;
+/* Selects the same container in the new list, where it may have moved. If it is gone,
+   the selection stays in the same place. */
+static void find_selected(void) {
     unsigned char i;
 
-    for (i = 0; i < list->count; ++i) {
-        if (strcmp(list->items[i].name, name) == 0) return i;
+    for (i = 0; list.count && i < NEW_LIST->count; ++i) {
+        if (strcmp(NEW_LIST->items[i].name, list.items[selected].name) == 0) {
+            selected = i;
+            return;
+        }
     }
-    if (selected < list->count) return selected;
-    return list->count ? list->count - 1 : 0;
+    if (selected >= NEW_LIST->count) selected = NEW_LIST->count ? NEW_LIST->count - 1 : 0;
 }
 
 static void refresh(void) {
-    struct container_list *next = (shown == &lists[0]) ? &lists[1] : &lists[0];
-
-    show_message(COLOR_LIGHTBLUE, "loading...", "");
-    if (demo) {
-        demo_load(next);
-    } else if (!docker_load(next)) {
-        outdated = 1;
-        draw_title();
-        show_message(COLOR_LIGHTRED, docker_error, docker_hint);
-        return;
+    if (!demo) {
+        show_message(COLOR_LIGHTBLUE, "loading...", "");
+        outdated = !docker_load(NEW_LIST);
+        if (outdated) {
+            draw_title();
+            show_error();
+            return;
+        }
+        find_selected();
+        list.count = NEW_LIST->count;
+        list.more = NEW_LIST->more;
+        memcpy(list.items, NEW_LIST->items, list.count * sizeof(struct container));
     }
 
-    outdated = 0;
-    selected = find_selected(next);
-    shown = next;
-    if (top + LIST_HEIGHT > shown->count) {
-        top = (shown->count > LIST_HEIGHT) ? shown->count - LIST_HEIGHT : 0;
+    if (top + LIST_HEIGHT > list.count) {
+        top = (list.count > LIST_HEIGHT) ? list.count - LIST_HEIGHT : 0;
     }
     scroll_to_selected();
     draw_title();
     draw_list();
-
-    if (demo) {
-        show_message(COLOR_YELLOW, "no command interface: this is demo data", "");
-    } else {
-        show_message(COLOR_YELLOW, shown->more ? "there are more than fit in this list" : "", "");
-    }
+    show_note();
 }
 
-/* Fetches the containers that are starting again, until a key is pressed. */
+/* Fetches one container again. Returns 0 if it had to refresh the whole list: then the
+   container is gone, or the message says what is wrong. */
+static unsigned char update(unsigned char index) {
+    if (!demo && !docker_update(&list.items[index])) {
+        refresh();
+        return 0;
+    }
+    if (index >= top && index < top + LIST_HEIGHT) draw_container(index);
+    if (index == selected) draw_status();
+    draw_title();
+    return 1;
+}
+
+/* Updates the containers that are starting, until a key is pressed. */
 static void update_starting(void) {
     unsigned char i;
 
-    for (i = 0; i < shown->count && !kbhit(); ++i) {
-        if (strcmp(state_text(&shown->items[i]), "starting") != 0) continue;
-        if (!docker_update(&shown->items[i])) {
-            refresh(); /* the container is gone, or this shows what is wrong */
-            return;
-        }
-        if (i >= top && i < top + LIST_HEIGHT) draw_container(i);
-        if (i == selected) draw_status();
-        draw_title();
+    for (i = 0; i < list.count && !kbhit(); ++i) {
+        if (list.items[i].state == STARTING && !update(i)) return;
     }
 }
 
-static unsigned char is_up(const char *state) {
-    return strcmp(state, "running") == 0 || strcmp(state, "paused") == 0 ||
-           strcmp(state, "restarting") == 0;
-}
+/* Does "start", "stop" or "restart" with the selected container, which has the given
+   state on the screen meanwhile. All but "start" ask first. */
+static void act(const char *action, unsigned char state) {
+    struct container *item = &list.items[selected];
+    unsigned char old_state = item->state;
+    unsigned char done = 1;
 
-/* Does "start", "stop" or "restart" with the selected container, which has the
-   given state on the screen meanwhile. */
-static void act(const char *action, const char *state) {
-    static char question[SCREEN_WIDTH];
-    const struct container *item = &shown->items[selected];
-
-    if (strcmp(action, "start") != 0) {
-        strcpy(question, action);
-        strcat(question, " ");
-        strcat(question, item->name);
-        strcat(question, "? y/n");
-        show_message(COLOR_YELLOW, question, "");
+    if (state != STARTING) {
+        show_message(COLOR_YELLOW, "", "");
+        line_start(MESSAGE_ROW, 0);
+        line_add(action);
+        line_add(" ");
+        line_add(item->name);
+        line_add("? y/n");
+        line_end(COLOR_YELLOW);
         if (cgetc() != 'y') {
-            show_message(COLOR_YELLOW, "", "");
+            show_note();
             return;
         }
     }
 
     show_message(COLOR_LIGHTBLUE, "working...", "");
-    draw_row(selected, state);
+    item->state = state;
+    draw_container(selected);
     if (demo) {
-        demo_act(selected, action);
-    } else if (!docker_act(item, action)) {
-        draw_container(selected);
-        show_message(COLOR_LIGHTRED, docker_error, docker_hint);
-        return;
+        demo_act(item, action);
+    } else {
+        done = docker_act(item, action);
+        item->state = old_state;
     }
-    refresh();
-}
 
-/* Draws everything around the list. */
-static void draw_screen(void) {
-    clrscr();
-    draw_title();
-    textcolor(COLOR_LIGHTBLUE);
-    chlinexy(0, LINE_ROW, SCREEN_WIDTH);
-    draw_keys(" S start/stop I info  R refresh  Q quit", " T restart    L logs  A address");
+    if (!done) {
+        draw_container(selected);
+        show_error();
+    } else if (update(selected)) {
+        show_note();
+    }
 }
 
 /* Lets the user type the address. Returns 0 if they cancelled. */
@@ -239,18 +254,18 @@ static unsigned char edit_address(void) {
     length = strlen(text);
 
     clrscr();
-    revers(1);
-    show_line(TITLE_ROW, COLOR_LIGHTBLUE, " dockman64");
-    revers(0);
+    show_title(" dockman64", "", "");
     show_line(PROMPT_ROW, COLOR_WHITE, " Address of the Docker server:");
     show_line(HELP_ROW, COLOR_LIGHTBLUE, " For example 10.0.0.10:2375");
     show_line(HELP_ROW + 1, COLOR_LIGHTBLUE, " Without a port, 2375 is used.");
-    draw_keys(" RETURN save", " RUN/STOP cancel");
+    show_keys(" RETURN save", " RUN/STOP cancel");
+    textcolor(COLOR_LIGHTGREEN); /* of the cursor */
 
     for (;;) {
-        textcolor(COLOR_LIGHTGREEN);
-        cputsxy(1, INPUT_ROW, text);
-        clear_to(SCREEN_WIDTH);
+        line_start(INPUT_ROW, 0);
+        line_add(" ");
+        line_add(text);
+        line_end(COLOR_LIGHTGREEN);
         gotoxy(1 + length, INPUT_ROW);
         cursor(1);
         key = cgetc();
@@ -262,8 +277,9 @@ static unsigned char edit_address(void) {
             show_message(COLOR_LIGHTRED, "this is not a valid address", "");
         } else if (key == KEY_DELETE) {
             if (length) text[--length] = 0;
-        } else if (length < ADDRESS_SIZE - 1 && (isalnum(key) || strchr(".:-", key))) {
-            text[length++] = key;
+        } else if (length < ADDRESS_SIZE - 1 &&
+                   ((key >= 'a' && key <= 'z') || (key >= '-' && key <= ':' && key != '/'))) {
+            text[length++] = key; /* a letter, a digit, or one of - . : */
             text[length] = 0;
         }
     }
@@ -278,9 +294,8 @@ static unsigned char change_address(void) {
     show_message(COLOR_LIGHTBLUE, "saving...", "");
     saved = config_save(docker_address);
 
-    shown->count = 0; /* these are on the old server */
+    list.count = 0; /* these are on the old server */
     selected = 0;
-    top = 0;
     draw_screen();
     refresh();
     if (!saved && !outdated) {
@@ -297,12 +312,12 @@ static unsigned char load_address(void) {
 
 /* Waits for a key, and keeps an eye on starting containers meanwhile. */
 static char wait_key(void) {
-    clock_t start = clock();
+    unsigned int start = (unsigned int)clock();
 
     while (!kbhit()) {
-        if (!outdated && clock() - start >= UPDATE_SECONDS * TICKS_PER_SECOND) {
+        if (!outdated && (unsigned int)clock() - start >= UPDATE_SECONDS * TICKS_PER_SECOND) {
             update_starting();
-            start = clock();
+            start = (unsigned int)clock();
         }
     }
     return cgetc();
@@ -316,6 +331,7 @@ int main(void) {
     clrscr();
 
     demo = !uci_present();
+    if (demo) demo_load(&list);
     if (demo || load_address()) {
         draw_screen();
         refresh();
@@ -328,36 +344,36 @@ int main(void) {
         key = wait_key();
         switch (key) {
             case KEY_DOWN:
-                if (selected + 1 < shown->count) select_container(selected + 1);
+                if (selected + 1 < list.count) select_container(selected + 1);
                 break;
             case KEY_UP:
                 if (selected > 0) select_container(selected - 1);
                 break;
             case 's':
-                if (!shown->count) break;
-                if (is_up(shown->items[selected].state)) {
-                    act("stop", "stopping");
+                if (!list.count) break;
+                if (list.items[selected].state <= RESTARTING) {
+                    act("stop", STOPPING);
                 } else {
-                    act("start", "starting");
+                    act("start", STARTING);
                 }
                 break;
             case 't':
-                if (shown->count) act("restart", "restarting");
+                if (list.count) act("restart", RESTARTING);
                 break;
             case 'r':
                 refresh();
                 break;
             case 'i':
             case 'l':
-                if (!shown->count) break;
-                view_container(&shown->items[selected], key, demo);
+                if (!list.count) break;
+                view_container(&list.items[selected], key, demo);
                 draw_screen();
-                draw_list();
                 break;
             case 'a':
-                if (!demo && !change_address()) {
+                if (demo) {
+                    show_note(); /* there is no server */
+                } else if (!change_address()) {
                     draw_screen();
-                    draw_list();
                 }
                 break;
             case 'q':

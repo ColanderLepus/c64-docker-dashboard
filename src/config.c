@@ -23,6 +23,12 @@ static unsigned char open_file(unsigned char file, const char *name) {
     return 0;
 }
 
+/* Cuts the text at the end of its first line. */
+static void cut_line(char *text) {
+    text = strchr(text, '\n');
+    if (text) *text = 0;
+}
+
 /* Asks the drive how the last command went: "00, ok,00,00" if it went well. */
 static unsigned char drive_ok(void) {
     int length = cbm_read(COMMAND_FILE, config_error, sizeof(config_error) - 1);
@@ -32,7 +38,7 @@ static unsigned char drive_ok(void) {
         return 0;
     }
     config_error[length] = 0;
-    strtok(config_error, "\n");
+    cut_line(config_error);
     if (memcmp(config_error, "74", 2) == 0) strcpy(config_error, "there is no disk in the drive");
     return config_error[0] == '0';
 }
@@ -48,7 +54,7 @@ unsigned char config_load(char *text, unsigned char size) {
 
     if (length <= 0) return 0;
     text[length] = 0;
-    strtok(text, "\n");
+    cut_line(text);
     return 1;
 }
 

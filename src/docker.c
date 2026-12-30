@@ -5,21 +5,19 @@
  */
 #include "docker.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "screen.h"
 #include "text.h"
 #include "uci.h"
 
 /* The firmware accepts at most 16 KB and 1000 JSON values per response, which
    is not enough for a dozen containers, so the list is fetched in pages. */
 #define PAGE_SIZE 4
-#define PAGE_SIZE_TEXT "4"
 
 #define TARGET_HTTP 0x06
-#define HTTP_IDENTIFY 0x01
 #define HTTP_FREE_ALL 0x10
 #define HTTP_HEADER_CREATE 0x11
 #define HTTP_BODY_QUERY 0x2A
@@ -47,18 +45,26 @@
 
 #define ID_LENGTH 64 /* of a full container ID; Docker does not page by short IDs */
 
+/* Is RUN/STOP held down? The KERNAL looks 60 times per second. */
+#define STOP_PRESSED (*(volatile unsigned char *)0x91 == 0x7F)
+
+const char *const state_names[] = {
+    "running", "starting", "unhealthy", "paused",   "restarting", "exited",
+    "created", "dead",     "removing",  "stopping", "unknown",
+};
+
 char docker_address[ADDRESS_SIZE];
-char docker_error[40];
+char docker_error[80];
 const char *docker_hint;
 
 static char host[HOST_LENGTH + 1];
 static unsigned int port;
 
-static unsigned char body;   /* handle of the last JSON response */
-static unsigned char socket; /* handle of the connection for an action */
-static char url[176];
-static char path[112];
+static unsigned char body;      /* handle of the last JSON response */
+static unsigned char socket;    /* handle of the last connection */
+static unsigned char connected; /* that connection is still open */
 static char last_id[ID_LENGTH + 1];
+static char digits[6];
 
 static unsigned char fail(const char *reason, const char *hint) {
     strcpy(docker_error, reason);
@@ -66,159 +72,213 @@ static unsigned char fail(const char *reason, const char *hint) {
     return 0;
 }
 
+/* For a reason from Docker, which is in docker_error[] already. */
+static unsigned char refused(void) {
+    docker_hint = (strlen(docker_error) > SCREEN_WIDTH) ? docker_error + SCREEN_WIDTH
+                                                        : "docker refused the request";
+    return 0;
+}
+
 unsigned char docker_set_address(const char *address) {
     const char *colon = strchr(address, ':');
     unsigned char length = colon ? colon - address : strlen(address);
-    unsigned long number = DEFAULT_PORT;
-    char *end;
+    unsigned int number = DEFAULT_PORT;
+    unsigned char digit;
 
     if (length == 0 || length > HOST_LENGTH) return 0;
     if (colon) {
-        number = strtoul(colon + 1, &end, 10);
-        if (*end || number == 0 || number > 65535UL) return 0;
+        number = 0;
+        while (*++colon) {
+            digit = *colon - '0';
+            if (digit > 9 || number > 6553 || (number == 6553 && digit > 5)) return 0;
+            number = number * 10 + digit;
+        }
+        if (number == 0) return 0;
     }
     memcpy(host, address, length);
     host[length] = 0;
-    port = (unsigned int)number;
-    sprintf(docker_address, "%s:%u", host, port);
+    port = number;
+    strcpy(docker_address, host);
+    strcat(docker_address, ":");
+    append_number(docker_address, port);
     return 1;
 }
 
-/* GETs url[] and leaves the parsed response in "body", replacing the previous
-   one. On failure returns 0, with the reason in uci_status[]. */
-static unsigned char http_get(void) {
+/* Runs a query. Returns the type of the value, which follows it in uci_reply[]. If
+   there is none, returns 0 and leaves an empty string there. */
+static unsigned char run_query(void) {
+    if (uci_run() && uci_reply_len > 1) return uci_reply[0];
+    uci_reply_len = 2;
+    return 0;
+}
+
+/* Asks for a field of a container on the current page, e.g. "Names%0". */
+static unsigned char query(unsigned char index, const char *field) {
+    if (uci_timed_out) return 0;
+    uci_begin(TARGET_HTTP, HTTP_BODY_QUERY);
+    uci_byte(body);
+    uci_byte('%');
+    uci_byte('0' + index);
+    uci_byte('/');
+    uci_text(field);
+    return run_query();
+}
+
+/* Asks for a field in a list of the first container, e.g. "%0/Ports%2/Type". */
+static unsigned char query_item(const char *list, unsigned char index, const char *field) {
+    if (uci_timed_out) return 0;
+    uci_begin(TARGET_HTTP, HTTP_BODY_QUERY);
+    uci_byte(body);
+    uci_text("%0/");
+    uci_text(list);
+    uci_byte('%');
+    uci_text(utoa(index, digits, 10));
+    uci_byte('/');
+    uci_text(field);
+    return run_query();
+}
+
+/* Turns the text in uci_reply[], which starts after 2 bytes, into PETSCII. */
+static void reply_to_petscii(void) {
+    unsigned char i, c;
+
+    for (i = 2; i < uci_reply_len; ++i) {
+        c = uci_reply[i];
+        if (c >= 0x61 && c <= 0x7A) {
+            c -= 0x20; /* a-z */
+        } else if (c >= 0x41 && c <= 0x5A) {
+            c += 0x80; /* A-Z */
+        } else if (c == 0x5F) {
+            c = '_';
+        } else if (c < 0x20 || c > 0x5D) {
+            c = '?';
+        }
+        uci_reply[i] = c;
+    }
+}
+
+/* Copies the string that a query found, cut to fit. */
+static void copy_string(char *target, unsigned char size) {
+    unsigned char len = uci_reply_len - 2;
+
+    reply_to_petscii();
+    if (len >= size) len = size - 1;
+    memcpy(target, uci_reply + 2, len);
+    target[len] = 0;
+}
+
+/* GETs the first containers, of those that match a filter: "id" for one container,
+   or "before" for the ones that come after it in Docker's list. Without an ID, there
+   is no filter. */
+static unsigned char get_page(unsigned char size, const char *filter, const char *id) {
     uci_begin(TARGET_HTTP, HTTP_FREE_ALL);
-    if (!uci_run()) return 0;
+    if (!uci_run()) return fail(uci_status, "try a power cycle");
 
     uci_begin(TARGET_HTTP, HTTP_HEADER_CREATE);
     uci_byte(VERB_GET);
-    uci_text(url);
-    if (!uci_run() || uci_reply_len != 1) return 0;
+    uci_text(docker_address);
+    uci_text("/containers/json?limit="); /* this includes the ones that are not up */
+    uci_byte('0' + size);
+    if (*id) {
+        /* filters={"<filter>":["<id>"]} */
+        uci_text("&filters=%7B%22");
+        uci_text(filter);
+        uci_text("%22%3A%5B%22");
+        uci_text(id);
+        uci_text("%22%5D%7D");
+    }
+    if (!uci_run() || uci_reply_len != 1) {
+        /* "21,UNKNOWN COMMAND" */
+        if (uci_status[0] == '2') {
+            return fail("no web access in this firmware", "update to firmware 1.2 or later");
+        }
+        return fail(uci_status, "try a power cycle");
+    }
 
     uci_begin(TARGET_HTTP, HTTP_EXCHANGE_OBJ);
     uci_byte(uci_reply[0]); /* the request just created */
     uci_byte(NO_BODY);
-    if (!uci_run() || uci_reply_len != 2) return 0;
+    if (!uci_run() || uci_reply_len != 2) {
+        return fail(uci_status, "check the server and its address");
+    }
     body = uci_reply[1];
-    return 1;
-}
-
-/* Leaves the value at a JSON path in uci_reply[], after its type, which is also
-   returned. Returns 0 if there is none. */
-static unsigned char query(const char *json_path) {
-    if (uci_timed_out) return 0;
-
-    uci_begin(TARGET_HTTP, HTTP_BODY_QUERY);
-    uci_byte(body);
-    uci_text(json_path);
-    if (!uci_run() || uci_reply_len < 2) return 0;
-    return uci_reply[0];
-}
-
-/* Reads the string at a JSON path, cut to fit "size". Returns 0, and an empty
-   string, if there is none. */
-static unsigned char query_string(const char *json_path, char *target, unsigned char size) {
-    unsigned char i, len;
-
-    target[0] = 0;
-    if (query(json_path) != TYPE_STRING) return 0;
-
-    len = uci_reply[1];
-    if (len > uci_reply_len - 2) len = uci_reply_len - 2;
-    if (len > size - 1) len = size - 1;
-    for (i = 0; i < len; ++i) target[i] = to_petscii(uci_reply[i + 2]);
-    target[len] = 0;
-    return 1;
-}
-
-/* Reads a field of one container on the current page, e.g. "%2/State". */
-static unsigned char query_field(unsigned char index, const char *field, char *target,
-                                 unsigned char size) {
-    path[0] = '%';
-    path[1] = '0' + index;
-    path[2] = '/';
-    strcpy(path + 3, field);
-    return query_string(path, target, size);
-}
-
-/* GETs url[], which asks for containers. */
-static unsigned char get_containers(void) {
-    if (!http_get()) return fail(uci_status, "press a to change the address");
 
     /* Docker reports errors this way */
-    if (query_string("message", docker_error, sizeof(docker_error))) {
-        docker_hint = "docker refused the request";
-        return 0;
-    }
-    return 1;
+    uci_begin(TARGET_HTTP, HTTP_BODY_QUERY);
+    uci_byte(body);
+    uci_text("message");
+    if (run_query() != TYPE_STRING) return 1;
+    copy_string(docker_error, sizeof(docker_error));
+    return refused();
 }
 
-/* GETs the page after the container last_id[], or the first page. */
-static unsigned char get_page(void) {
-    strcpy(url, docker_address);
-    strcat(url, "/containers/json?limit=" PAGE_SIZE_TEXT);
-    if (last_id[0]) {
-        /* filters={"before":["<id>"]} */
-        strcat(url, "&filters=%7B%22before%22%3A%5B%22");
-        strcat(url, last_id);
-        strcat(url, "%22%5D%7D");
-    }
-    return get_containers();
-}
-
-/* Reads a container on the current page, of which last_id[] has the ID. */
+/* Reads everything but the ID of a container on the current page. */
 static void read_container(unsigned char index, struct container *item) {
-    query_field(index, "Names%0", item->name, sizeof(item->name));
-    if (item->name[0] == '/') memmove(item->name, item->name + 1, sizeof(item->name) - 1);
-    query_field(index, "State", item->state, sizeof(item->state));
-    query_field(index, "Status", item->status, sizeof(item->status));
-    memcpy(item->id, last_id, sizeof(item->id) - 1);
-    item->id[sizeof(item->id) - 1] = 0;
+    static char text[sizeof(item->name) + 1]; /* with the "/" that Docker puts first */
+    const char *health;
+    unsigned char state;
+
+    query(index, "Names%0");
+    copy_string(text, sizeof(text));
+    strcpy(item->name, text[0] == '/' ? text + 1 : text);
+    query(index, "Status");
+    copy_string(item->status, sizeof(item->status));
+    query(index, "State");
+    copy_string(text, sizeof(text));
+
+    for (state = 0; state != UNKNOWN; ++state) {
+        if (strcmp(text, state_names[state]) == 0) break;
+    }
+    if (state == RUNNING) {
+        health = strchr(item->status, '(');
+        if (health && strcmp(health, "(health: starting)") == 0) state = STARTING;
+        if (health && strcmp(health, "(unhealthy)") == 0) state = UNHEALTHY;
+    }
+    item->state = state;
 }
 
 unsigned char docker_load(struct container_list *list) {
-    unsigned char i;
+    struct container *item = list->items;
+    unsigned char i, size;
 
     list->count = 0;
     list->more = 0;
     last_id[0] = 0;
-
     if (!uci_reset()) return fail(uci_status, "try a power cycle");
-    uci_begin(TARGET_HTTP, HTTP_IDENTIFY);
-    if (!uci_run()) return fail(uci_status, "try a power cycle");
-    /* The answer for a target that does not exist. It arrives as ASCII capitals,
-       which have the same codes as lower case letters in PETSCII. */
-    if (memcmp(uci_reply, "no target", 9) == 0) {
-        return fail("no web access in this firmware", "update to firmware 1.2 or later");
-    }
 
     do {
-        if (!get_page()) return 0;
-        for (i = 0; i < PAGE_SIZE && query_field(i, "Id", last_id, sizeof(last_id)); ++i) {
+        size = PAGE_SIZE;
+        if (!get_page(size, "before", last_id)) {
+            /* "400 NO VALID JSON": containers with a lot of labels or ports can be too
+               much together. */
+            if (uci_status[0] != '4') return 0;
+            size = 1;
+            if (!get_page(size, "before", last_id)) return 0;
+        }
+        for (i = 0; i != size && query(i, "Id") == TYPE_STRING; ++i) {
             if (list->count == MAX_CONTAINERS) {
                 list->more = 1;
                 return 1;
             }
-            read_container(i, &list->items[list->count]);
+            memcpy(last_id, uci_reply + 2, ID_LENGTH);
+            memcpy(item->id, last_id, sizeof(item->id) - 1);
+            item->id[sizeof(item->id) - 1] = 0;
+            read_container(i, item);
+            ++item;
             ++list->count;
         }
         if (uci_timed_out) return fail(uci_status, "press r to try again");
-    } while (i == PAGE_SIZE);
+    } while (i == size);
     return 1;
 }
 
-/* GETs one container, as the only one on the page, and its ID in last_id[]. */
+/* GETs one container, as the only one on the page. The caller checks uci_timed_out
+   when it has read what it needs. */
 static unsigned char get_container(const struct container *item) {
     if (!uci_reset()) return fail(uci_status, "try a power cycle");
-    /* filters={"id":["<id>"]} */
-    strcpy(url, docker_address);
-    strcat(url, "/containers/json?all=1&filters=%7B%22id%22%3A%5B%22");
-    strcat(url, item->id);
-    strcat(url, "%22%5D%7D");
-    if (!get_containers()) return 0;
-
-    if (!query_field(0, "Id", last_id, sizeof(last_id))) {
-        return fail("no such container", "press r to refresh the list");
+    if (!get_page(1, "id", item->id)) return 0;
+    if (query(0, "Id") != TYPE_STRING && !uci_timed_out) {
+        return fail("no such container", "press r to try again");
     }
     return 1;
 }
@@ -229,120 +289,147 @@ unsigned char docker_update(struct container *item) {
     if (!get_container(item)) return 0;
     read_container(0, &fresh);
     if (uci_timed_out) return fail(uci_status, "press r to try again");
+    memcpy(fresh.id, item->id, sizeof(fresh.id));
     *item = fresh;
     return 1;
 }
 
-/* Adds the string at a JSON path to the text. Returns 0 if there is none. */
-static unsigned char add_string(const char *json_path) {
-    unsigned char i, len;
-
-    if (query(json_path) != TYPE_STRING) return 0;
-    len = uci_reply[1];
-    if (len > uci_reply_len - 2) len = uci_reply_len - 2;
-    for (i = 0; i < len; ++i) text_put(uci_reply[i + 2]);
-    return len;
+/* Adds the string that a query found to the text. */
+static void add_string(void) {
+    text_add_reply(2, uci_reply_len);
 }
 
-static unsigned long query_number(const char *json_path) {
-    if (query(json_path) != TYPE_INTEGER) return 0;
-    return *(unsigned long *)(uci_reply + 1);
-}
-
-/* Makes the path to a field of a port or a mount, e.g. "%0/Ports%2/Type". */
-static const char *item_path(const char *list, unsigned char index, const char *field) {
-    sprintf(path, "%%0/%s%%%u/%s", list, index, field);
-    return path;
-}
-
-static void add_field(const char *heading, const char *json_path) {
+static void add_field(const char *heading, const char *field) {
     text_add(heading);
-    text_add("\n ");
-    add_string(json_path);
+    query(0, field);
+    add_string();
     text_add("\n");
 }
 
-static void add_created(void) {
-    static char date[12];
-    time_t created = query_number("%0/Created");
-    struct tm *day = gmtime(&created);
+static void add_number(unsigned int number) {
+    text_add(utoa(number, digits, 10));
+}
 
-    sprintf(date, "%u-%02u-%02u", day->tm_year + 1900, day->tm_mon + 1, day->tm_mday);
+/* Returns the number that a query found, or 0. */
+static unsigned long number_or_0(unsigned char type) {
+    return (type == TYPE_INTEGER) ? *(unsigned long *)(uci_reply + 1) : 0;
+}
+
+/* Docker gives the time in seconds since 1970. */
+static void add_created(void) {
+    static const unsigned char month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    unsigned int days = (unsigned int)(number_or_0(query(0, "Created")) / 86400UL);
+    unsigned int year = 1970;
+    unsigned char month = 0;
+    unsigned char length;
+
+    while (days >= 4 * 365 + 1) {
+        days -= 4 * 365 + 1;
+        year += 4;
+    }
+    for (;;) {
+        length = month_days[month];
+        if (month == 1 && (year & 3) == 0) ++length; /* right until 2100 */
+        if (days < length) break;
+        days -= length;
+        if (++month == 12) {
+            month = 0;
+            ++year;
+        }
+    }
+
     text_add("Created\n ");
-    text_add(date);
+    add_number(year);
+    text_add(month < 9 ? "-0" : "-");
+    add_number(month + 1);
+    text_add(days < 9 ? "-0" : "-");
+    add_number(days + 1);
     text_add("\n");
 }
 
 /* The networks are the keys of an object, and only the first of them can be read.
    The reply is: type, number of networks, length of the first name, the name. */
 static void add_network(void) {
-    static char more[16];
-    unsigned char i, len;
+    unsigned char i, count, end;
 
-    text_add("Network\n ");
-    if (query("%0/NetworkSettings/Networks") != TYPE_OBJECT || uci_reply[1] == 0) {
-        add_string("%0/HostConfig/NetworkMode"); /* e.g. that of another container */
-        text_add("\n");
+    if (query(0, "NetworkSettings/Networks") != TYPE_OBJECT || uci_reply[1] == 0) {
+        add_field("Network\n ", "HostConfig/NetworkMode"); /* e.g. that of another container */
         return;
     }
 
-    sprintf(more, " (and %u more)", uci_reply[1] - 1);
-    if (uci_reply[1] == 1) more[0] = 0;
-
-    strcpy(path, "%0/NetworkSettings/Networks/");
-    len = uci_reply[2];
-    if (len > 64) len = 64;
-    for (i = 0; i < len; ++i) {
-        text_put(uci_reply[i + 3]);
-        path[28 + i] = to_petscii(uci_reply[i + 3]);
-    }
-    strcpy(path + 28 + len, "/IPAddress");
+    count = uci_reply[1];
+    end = uci_reply[2] + 3;
+    text_add("Network\n ");
+    text_add_reply(3, end);
     text_add(" ");
-    add_string(path);
-    text_add(more);
+
+    uci_begin(TARGET_HTTP, HTTP_BODY_QUERY);
+    uci_byte(body);
+    uci_text("%0/NetworkSettings/Networks/");
+    for (i = 3; i != end; ++i) uci_byte(uci_reply[i]);
+    uci_text("/IPAddress");
+    run_query();
+    add_string();
+
+    if (count > 1) {
+        text_add(" (and ");
+        add_number(count - 1);
+        text_add(" more)");
+    }
     text_add("\n");
 }
 
 /* Published ports as "8080 -> 80/tcp", others as "80/tcp". */
 static void add_ports(void) {
-    static char ip[16];
-    static char number[14];
     unsigned int public_port, private_port;
+    unsigned int last_public = 0;
+    unsigned int last_private = 0;
     unsigned char i;
 
     for (i = 0;; ++i) {
-        private_port = (unsigned int)query_number(item_path("Ports", i, "PrivatePort"));
+        private_port = (unsigned int)number_or_0(query_item("Ports", i, "PrivatePort"));
         if (!private_port) return;
+        public_port = (unsigned int)number_or_0(query_item("Ports", i, "PublicPort"));
         if (i == 0) text_add("Ports\n");
-        query_string(item_path("Ports", i, "IP"), ip, sizeof(ip));
-        if (strcmp(ip, "::") == 0) continue; /* the same port again, for IPv6 */
+
+        query_item("Ports", i, "IP");
+        if (uci_reply_len == 4 && private_port == last_private && public_port == last_public) {
+            continue; /* the IP is "::": the same port again, for IPv6 */
+        }
+        last_private = private_port;
+        last_public = public_port;
 
         text_add(" ");
-        public_port = (unsigned int)query_number(item_path("Ports", i, "PublicPort"));
         if (public_port) {
-            if (ip[0] && strcmp(ip, "0.0.0.0") != 0) {
-                text_add(ip);
+            if (uci_reply_len > 2 && memcmp(uci_reply + 2, "0.0.0.0", 7) != 0) {
+                add_string();
                 text_add(":");
             }
-            sprintf(number, "%u -> ", public_port);
-            text_add(number);
+            add_number(public_port);
+            text_add(" -> ");
         }
-        sprintf(number, "%u/", private_port);
-        text_add(number);
-        add_string(item_path("Ports", i, "Type"));
+        add_number(private_port);
+        text_add("/");
+        query_item("Ports", i, "Type");
+        add_string();
         text_add("\n");
     }
 }
 
-/* Folders and volumes as "/srv/web -> /data". */
+/* Volumes and folders as "web-data -> /data". Only volumes have a name. */
 static void add_mounts(void) {
     unsigned char i;
 
-    for (i = 0; query(item_path("Mounts", i, "Destination")) == TYPE_STRING; ++i) {
+    for (i = 0;; ++i) {
+        if (query_item("Mounts", i, "Name") != TYPE_STRING &&
+            query_item("Mounts", i, "Source") != TYPE_STRING) {
+            return;
+        }
         text_add(i == 0 ? "Mounts\n " : " ");
-        if (!add_string(item_path("Mounts", i, "Name"))) add_string(item_path("Mounts", i, "Source"));
+        add_string();
         text_add(" -> ");
-        add_string(item_path("Mounts", i, "Destination"));
+        query_item("Mounts", i, "Destination");
+        add_string();
         text_add("\n");
     }
 }
@@ -350,9 +437,9 @@ static void add_mounts(void) {
 unsigned char docker_info(const struct container *item) {
     if (!get_container(item)) return 0;
 
-    add_field("Image", "%0/Image");
-    add_field("Command", "%0/Command");
-    add_field("Status", "%0/Status");
+    add_field("Image\n ", "Image");
+    add_field("Command\n ", "Command");
+    add_field("Status\n ", "Status");
     add_created();
     add_network();
     add_ports();
@@ -368,46 +455,64 @@ unsigned char docker_info(const struct container *item) {
  */
 
 /* Waits for a block of the answer, which follows its 2-byte length in
-   uci_reply[]. Returns the length, or 0 if there is nothing more. */
+   uci_reply[]. Returns the length, or 0 if nothing more comes: "connected" is 0 if
+   that is because Docker is done, or else uci_status[] has the reason. */
 static unsigned char read_block(void) {
-    clock_t start = clock();
+    unsigned int start = (unsigned int)clock();
 
     do {
+        if (STOP_PRESSED) {
+            strcpy(uci_status, "stopped waiting");
+            return 0;
+        }
         uci_begin(TARGET_NETWORK, NET_READ);
         uci_byte(socket);
-        uci_byte(sizeof(uci_reply) - 2);
+        uci_byte(253); /* with the length, this is what fits in uci_reply[] */
         uci_byte(0);
         if (!uci_run()) return 0;
         if (uci_reply_len > 2) return uci_reply_len - 2;
-        if (uci_reply[0] == 0) return 0; /* closed by Docker */
+        if (uci_reply[0] == 0) {
+            connected = 0; /* the firmware has closed its side too */
+            return 0;
+        }
         /* the length is -1 if nothing arrived yet */
-    } while (clock() - start < (clock_t)ACTION_TIMEOUT_SECONDS * TICKS_PER_SECOND);
+    } while ((unsigned int)clock() - start < ACTION_TIMEOUT_SECONDS * TICKS_PER_SECOND);
 
     strcpy(uci_status, "docker is still busy");
     return 0;
 }
 
-/* Finds {"message":"..."} in the answer, of which the first block was read. */
+/* Finds {"message":"..."} in the answer, of which the first block was read. If it is
+   long, only the end is kept: that is where Docker says what is wrong. */
 static void read_error(unsigned char len) {
     static const char marker[] = "\"message\":\"";
     unsigned char matched = 0;
     unsigned char used = 0;
+    unsigned char escaped = 0;
     unsigned char i, c;
 
+    docker_error[0] = 0;
     for (; len; len = read_block()) {
-        for (i = 0; i < len; ++i) {
-            c = to_petscii(uci_reply[i + 2]);
+        reply_to_petscii();
+        for (i = 2; i != uci_reply_len; ++i) {
+            c = uci_reply[i];
             if (matched < sizeof(marker) - 1) {
                 matched = (c == marker[matched]) ? matched + 1 : (c == marker[0]);
-            } else if (c == '"' || used == sizeof(docker_error) - 1) {
-                docker_error[used] = 0;
-                return;
-            } else {
-                docker_error[used++] = c;
+                continue;
             }
+            if (!escaped) {
+                if (c == '"') return;
+                escaped = (c == 0x5C); /* a backslash */
+                if (escaped) continue;
+            }
+            escaped = 0;
+            if (used == sizeof(docker_error) - 1) {
+                memmove(docker_error, docker_error + 1, --used);
+            }
+            docker_error[used] = c;
+            docker_error[++used] = 0;
         }
     }
-    strcpy(docker_error, "no reason given");
 }
 
 static unsigned char open_connection(void) {
@@ -419,14 +524,15 @@ static unsigned char open_connection(void) {
     uci_text(host);
     uci_byte(0);
     if (!uci_run() || uci_reply_len != 1) {
-        return fail(uci_status, "press a to change the address");
+        return fail(uci_status, "check the server and its address");
     }
     socket = uci_reply[0];
+    connected = 1;
     return 1;
 }
 
 static void close_connection(void) {
-    if (uci_timed_out) return;
+    if (!connected || uci_timed_out) return;
     uci_begin(TARGET_NETWORK, NET_CLOSE);
     uci_byte(socket);
     uci_run();
@@ -444,7 +550,7 @@ static unsigned char send_request(const char *method, const struct container *it
     uci_text(method);
     uci_text(" /containers/");
     uci_text(item->id);
-    uci_text("/");
+    uci_byte('/');
     uci_text(what);
     uci_text(" HTTP/1.0");
     uci_byte(0x0D); /* not "\r\n", which cc65 turns into PETSCII */
@@ -457,8 +563,7 @@ static unsigned char send_request(const char *method, const struct container *it
     /* "HTTP/1.0 200 OK", 204 without content, or 304 if there was nothing to do */
     if (uci_reply[2 + 9] == '2' || uci_reply[2 + 9] == '3') return len;
     read_error(len);
-    docker_hint = "docker refused the request";
-    return 0;
+    return refused();
 }
 
 unsigned char docker_act(const struct container *item, const char *action) {
@@ -470,57 +575,64 @@ unsigned char docker_act(const struct container *item, const char *action) {
     return done;
 }
 
-/* Adds a byte of the logs to the text. Unless the container has a terminal, Docker
-   sends each line in a frame: a type from 0 to 2, three zeros, the length of the
-   line in 4 bytes, and the line. Lines are at most 16 KB, so the last 2 bytes of
-   the length are enough. */
-static void add_log_byte(unsigned char c, unsigned char is_first) {
-    static unsigned char framed;
-    static unsigned char header_left;
-    static unsigned int line_left;
+/* Adds a part of the logs, in uci_reply[], to the text. Unless the container has a
+   terminal, Docker sends each line in a frame: a type from 0 to 2, three zeros, the
+   length of the line in 4 bytes, and the line. Lines are at most 16 KB, so the last 2
+   bytes of the length are enough. */
+static unsigned char header_left;
+static unsigned int line_left;
 
-    if (is_first) {
-        framed = (c <= 2);
-        header_left = FRAME_HEADER_SIZE;
+static void add_frames(unsigned char i, unsigned char end) {
+    unsigned char part;
+
+    while (i != end) {
+        if (header_left) {
+            line_left = (line_left << 8) | uci_reply[i];
+            ++i;
+            --header_left;
+            continue;
+        }
+        part = end - i;
+        if (part > line_left) part = (unsigned char)line_left;
+        text_add_reply(i, i + part);
+        i += part;
+        line_left -= part;
+        if (line_left == 0) header_left = FRAME_HEADER_SIZE;
     }
-    if (!framed) {
-        text_put(c);
-    } else if (header_left) {
-        line_left = (line_left << 8) | c;
-        --header_left;
-    } else {
-        text_put(c);
-        --line_left;
-    }
-    if (framed && header_left == 0 && line_left == 0) header_left = FRAME_HEADER_SIZE;
 }
 
 unsigned char docker_logs(const struct container *item) {
-    unsigned char len, i, c;
+    unsigned char len, i;
     unsigned char line_ends = 0; /* two in a row end the HTTP headers */
-    unsigned char is_first = 1;
+    unsigned char framed = 0xFF; /* not known yet */
 
     if (!open_connection()) return 0;
+    header_left = FRAME_HEADER_SIZE;
+
     len = send_request("GET", item, "logs?stdout=1&stderr=1&tail=" LOG_LINES);
     if (len == 0) {
         close_connection();
         return 0;
     }
-
     for (; len; len = read_block()) {
-        for (i = 0; i < len; ++i) {
-            c = uci_reply[i + 2];
-            if (line_ends == 2) {
-                add_log_byte(c, is_first);
-                is_first = 0;
-            } else if (c == 0x0A) {
+        for (i = 2; line_ends != 2 && i != uci_reply_len; ++i) {
+            if (uci_reply[i] == 0x0A) {
                 ++line_ends;
-            } else if (c != 0x0D) {
+            } else if (uci_reply[i] != 0x0D) {
                 line_ends = 0;
             }
         }
+        if (i == uci_reply_len) continue;
+        if (framed == 0xFF) framed = (uci_reply[i] <= 2);
+        if (framed) {
+            add_frames(i, uci_reply_len);
+        } else {
+            text_add_reply(i, uci_reply_len);
+        }
     }
+    if (!connected) return 1;
+
+    fail(uci_status, "press r to try again");
     close_connection();
-    if (uci_timed_out) return fail(uci_status, "press r to try again");
-    return 1;
+    return 0;
 }

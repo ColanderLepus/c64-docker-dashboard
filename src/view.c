@@ -2,7 +2,7 @@
 
 #include <c64.h>
 #include <conio.h>
-#include <stdio.h>
+#include <string.h>
 
 #include "screen.h"
 #include "text.h"
@@ -18,49 +18,48 @@ static unsigned char last_top(void) {
 
 static void draw_title(const struct container *item, char page) {
     static char position[12];
-    unsigned char bottom = (text_count > TEXT_HEIGHT) ? top + TEXT_HEIGHT : text_count;
 
-    revers(1);
-    textcolor(COLOR_LIGHTBLUE);
-    gotoxy(0, TITLE_ROW);
-    cprintf(" %s %.21s", page == 'l' ? "Logs" : "Info", item->name); /* what fits */
-    sprintf(position, "%u-%u/%u", text_count ? top + 1 : 0, bottom, text_count);
-    put_right(COLOR_LIGHTBLUE, position);
-    revers(0);
+    position[0] = 0;
+    if (text_count) {
+        append_number(position, top + 1);
+        strcat(position, "-");
+        append_number(position, (text_count > TEXT_HEIGHT) ? top + TEXT_HEIGHT : text_count);
+        strcat(position, "/");
+        append_number(position, text_count);
+    }
+    show_title(page == 'l' ? " Logs " : " Info ", item->name, position);
 }
 
-static void draw_text(void) {
-    unsigned char row;
-
-    for (row = 0; row < TEXT_HEIGHT; ++row) text_show(top + row, TEXT_ROW + row);
-}
 
 static unsigned char load(const struct container *item, char page, unsigned char demo) {
+    text_clear(page == 'i');
     if (page == 'l') {
-        text_clear(0);
-        return demo ? demo_logs() : docker_logs(item);
+        if (!demo) return docker_logs(item);
+        demo_logs();
+    } else {
+        if (!demo) return docker_info(item);
+        demo_info(item);
     }
-    text_clear(1);
-    return demo ? demo_info(item) : docker_info(item);
+    return 1;
 }
 
 static void open_page(const struct container *item, char page, unsigned char demo) {
     text_clear(0);
     clrscr();
     draw_title(item, page);
-    draw_keys(" CRSR up/down  F1/F7 page  R refresh", " I info  L logs  RUN/STOP back");
+    show_keys(" CRSR up/down  F1/F7 page  R refresh", " I info  L logs  RUN/STOP back");
     show_message(COLOR_LIGHTBLUE, "loading...", "");
 
     if (!load(item, page, demo)) {
         text_clear(0);
-        show_message(COLOR_LIGHTRED, docker_error, "press r to try again");
+        show_message(COLOR_LIGHTRED, docker_error, docker_hint);
         return;
     }
     show_message(COLOR_WHITE, "", "");
     if (!text_count) text_add("(empty)");
     top = (page == 'l') ? last_top() : 0; /* the end of a log is the newest */
     draw_title(item, page);
-    draw_text();
+    text_show(top, TEXT_ROW, TEXT_HEIGHT);
 }
 
 void view_container(const struct container *item, char page, unsigned char demo) {
@@ -73,9 +72,7 @@ void view_container(const struct container *item, char page, unsigned char demo)
             case 'i':
             case 'l':
                 page = key;
-                open_page(item, page, demo);
-                new_top = top;
-                break;
+                /* fall through */
             case 'r':
                 open_page(item, page, demo);
                 new_top = top;
@@ -101,7 +98,7 @@ void view_container(const struct container *item, char page, unsigned char demo)
         if (new_top != top) {
             top = (unsigned char)new_top;
             draw_title(item, page);
-            draw_text();
+            text_show(top, TEXT_ROW, TEXT_HEIGHT);
         }
         key = cgetc();
     }

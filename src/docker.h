@@ -8,12 +8,29 @@
 
 #define MAX_CONTAINERS 64
 
+/* The state of a container. Docker has no "starting" and "unhealthy": it calls a
+   container "running" even while its health check has not passed yet, or fails. */
+enum {
+    RUNNING,
+    STARTING,
+    UNHEALTHY,
+    PAUSED,
+    RESTARTING, /* up to here, a container can be stopped */
+    EXITED,
+    CREATED,
+    DEAD,
+    REMOVING,
+    STOPPING,
+    UNKNOWN
+};
+extern const char *const state_names[];
+
 /* Texts are cut to fit. */
 struct container {
-    char name[28];   /* 26 characters, and room for the "/" that Docker puts first */
-    char state[11];  /* "running", "exited", "restarting", ... */
+    char name[27];
+    unsigned char state;
     char status[41]; /* the longest: "Up Less than a second (health: starting)" */
-    char id[13];     /* the short form, as "docker ps" shows */
+    char id[13];     /* the short form, as "docker ps" shows, but in ASCII */
 };
 
 struct container_list {
@@ -22,8 +39,9 @@ struct container_list {
     struct container items[MAX_CONTAINERS];
 };
 
-/* Why the last call failed, and what to do about it. */
-extern char docker_error[40];
+/* Why the last call failed, and what to do about it, or the rest of the reason if
+   that is long. */
+extern char docker_error[80];
 extern const char *docker_hint;
 
 /* The server, as "10.0.0.10:2375". */
@@ -51,8 +69,8 @@ unsigned char docker_logs(const struct container *item);
 
 /* The same with made-up containers, to work on the screen in VICE. */
 void demo_load(struct container_list *list);
-void demo_act(unsigned char index, const char *action);
-unsigned char demo_info(const struct container *item);
-unsigned char demo_logs(void);
+void demo_act(struct container *item, const char *action);
+void demo_info(const struct container *item);
+void demo_logs(void);
 
 #endif
