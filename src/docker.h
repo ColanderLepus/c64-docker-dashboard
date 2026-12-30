@@ -76,10 +76,4 @@ unsigned char docker_act(const struct container *item, const char *action);
 unsigned char docker_info(const struct container *item);
 unsigned char docker_logs(const struct container *item);
 
-/* The same with made-up containers, to work on the screen in VICE. */
-void demo_load(struct container_list *list);
-void demo_act(struct container *item, const char *action);
-void demo_info(const struct container *item);
-void demo_logs(void);
-
 #endif

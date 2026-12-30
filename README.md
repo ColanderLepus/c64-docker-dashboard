@@ -2,7 +2,7 @@
 
 A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers on your server with their CPU and memory use, starts, stops, pauses and removes them, and shows their details and logs.
 
-![dockman64 with demo data: a list of containers with their CPU and memory use and their states, and the keys to control them](docs/screenshot.png)
+![dockman64: a list of containers with their CPU and memory use and their states, and the keys to control them](docs/screenshot.png)
 
 The C64 talks directly to the Docker Engine API over your local network. There is no helper program to install on the server.
 
@@ -16,7 +16,7 @@ The C64 talks directly to the Docker Engine API over your local network. There i
 In the Ultimate's settings, enable:
 
 - **Command Interface**, which the program uses to reach the network. In firmware 1.2 it is on the Memory page.
-- **Web Remote Control Service**, if you want to send the program to the C64 from your PC or take screenshots.
+- **Web Remote Control Service**, if you want to send the program to the C64 from your PC.
 
 ## Run
 
@@ -31,7 +31,7 @@ A program that is started directly from a USB folder can't save the address, bec
 To build the program yourself, you need [cc65](https://cc65.github.io/):
 
 ```bash
-cl65 -t c64 -Osr -Cl -o dockman64.prg src/main.c src/config.c src/demo.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
+cl65 -t c64 -Osr -Cl -o dockman64.prg src/main.c src/config.c src/docker.c src/screen.c src/text.c src/uci.c src/view.c
 ```
 
 Put the program on a disk image, for example with `c1541` from the VICE emulator:
@@ -53,9 +53,7 @@ Replace `10.0.0.64` with your C64's address. If the Ultimate has a network passw
 1. Install the [VS64](https://marketplace.visualstudio.com/items?itemName=rosc.vs64) extension and set `vs64.cc65InstallDir` to your cc65 folder.
 2. Set your C64's address in [.vscode/launch.json](.vscode/launch.json).
 3. Run **VS64: Build project** once from the command palette.
-4. Press F5 with **Run on C64 Ultimate** selected. This builds the program and runs it on the C64.
-
-In the VICE emulator, which has no command interface, the program shows made-up containers. That is enough to work on the screen without the real machine.
+4. Press F5. This builds the program and runs it on the C64.
 
 ## Keys
 
@@ -84,16 +82,6 @@ The line below the list shows Docker's full status for the selected container, a
 
 The list holds up to 64 containers.
 
-## Screenshots
-
-This saves the C64's screen as a PNG by reading its memory over the network. It needs Node.js and the C64 character ROM, which comes with the VICE emulator:
-
-```bash
-node tools/screenshot.mjs 10.0.0.64 path/to/VICE/C64/chargen-901225-01.bin screen.png
-```
-
-It works for any program that shows text in the C64's own characters. It can't capture sprites, bitmaps or other fonts.
-
 ## How it works
 
 The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, through its command interface at `$DF1C`-`$DF1F`. Two details shaped the code:
@@ -110,9 +98,7 @@ The Ultimate's firmware can make HTTP requests and parse JSON for C64 programs, 
 | [src/config.c](src/config.c) | The server's address, on disk |
 | [src/docker.c](src/docker.c) | Requests to Docker |
 | [src/uci.c](src/uci.c) | Access to the Ultimate's command interface |
-| [src/demo.c](src/demo.c) | Made-up containers for VICE |
 | [tools/run-on-c64u.mjs](tools/run-on-c64u.mjs) | Sends a program to the C64 and runs it |
-| [tools/screenshot.mjs](tools/screenshot.mjs) | Saves the C64's screen as a PNG |
 | [tests](tests) | The tests, and the simulated C64, Ultimate and Docker server |
 
 ## Tests

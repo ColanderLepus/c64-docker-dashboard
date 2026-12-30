@@ -9,6 +9,11 @@ import { Ultimate } from "./ultimate.mjs";
 
 const inList = listRow("my_app-1", "running");
 
+test("says what to do without a command interface", () => {
+    const { c64 } = start({ ultimate: null });
+    expectRows(c64, 0, "Enable the Ultimate's Command Interface", "ready.", "");
+});
+
 test("shows that there is no server", () => {
     const docker = new Docker(containers(3));
     docker.isUp = false;

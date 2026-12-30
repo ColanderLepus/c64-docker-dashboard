@@ -6,7 +6,6 @@
         "src/main.c",
         "src/config.c",
         "src/docker.c",
-        "src/demo.c",
         "src/screen.c",
         "src/text.c",
         "src/uci.c",

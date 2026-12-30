@@ -2,7 +2,6 @@
  * dockman64: a Docker manager for the Commodore 64 Ultimate.
  *
  * The "Command Interface" option must be enabled in the Ultimate's menu.
- * Without it, and in VICE, it shows made-up containers.
  */
 #include <c64.h>
 #include <conio.h>
@@ -43,7 +42,6 @@ static unsigned char outdated; /* the last refresh failed */
 static unsigned char selected; /* index in the list */
 static unsigned char top;      /* index of the container on the first row */
 static unsigned char measured; /* index of the container whose usage is measured next */
-static unsigned char demo;
 static unsigned char more_keys; /* are the other keys shown? */
 
 /* In the order of the states in docker.h */
@@ -65,7 +63,7 @@ static void draw_title(void) {
     strcat(count, "/");
     append_number(count, list.count);
     strcat(count, " up ");
-    show_title(" Docker ", demo ? "demo data" : docker_address, outdated ? "outdated " : count);
+    show_title(" Docker ", docker_address, outdated ? "outdated " : count);
 }
 
 static unsigned char is_on_screen(unsigned char index) {
@@ -122,9 +120,7 @@ static void draw_screen(void) {
 static void show_note(void) {
     const char *note = "";
 
-    if (demo) {
-        note = "no command interface: this is demo data";
-    } else if (list.more) {
+    if (list.more) {
         note = "there are more than fit in this list";
     } else if (!list.count) {
         note = "no containers";
@@ -215,27 +211,25 @@ static void show_list(void) {
 }
 
 static void refresh(void) {
-    if (!demo) {
-        show_message(COLOR_LIGHTBLUE, "loading...", "");
-        outdated = !docker_load(NEW_LIST);
-        if (outdated) {
-            draw_title();
-            show_error();
-            return;
-        }
-        find_selected();
-        keep_usage();
-        list.count = NEW_LIST->count;
-        list.more = NEW_LIST->more;
-        memcpy(list.items, NEW_LIST->items, list.count * sizeof(struct container));
+    show_message(COLOR_LIGHTBLUE, "loading...", "");
+    outdated = !docker_load(NEW_LIST);
+    if (outdated) {
+        draw_title();
+        show_error();
+        return;
     }
+    find_selected();
+    keep_usage();
+    list.count = NEW_LIST->count;
+    list.more = NEW_LIST->more;
+    memcpy(list.items, NEW_LIST->items, list.count * sizeof(struct container));
     show_list();
 }
 
 /* Fetches one container again. Returns 0 if it had to refresh the whole list: then the
    container is gone, or the message says what is wrong. */
 static unsigned char update(unsigned char index) {
-    if (!demo && !docker_update(&list.items[index])) {
+    if (!docker_update(&list.items[index])) {
         refresh();
         return 0;
     }
@@ -298,17 +292,13 @@ static unsigned char confirm(const char *action) {
 static void act(const char *action, unsigned char state) {
     struct container *item = &list.items[selected];
     unsigned char old_state = item->state;
-    unsigned char done = 1;
+    unsigned char done;
 
     show_message(COLOR_LIGHTBLUE, "working...", "");
     item->state = state;
     draw_container(selected);
-    if (demo) {
-        demo_act(item, action);
-    } else {
-        done = docker_act(item, action);
-        item->state = old_state;
-    }
+    done = docker_act(item, action);
+    item->state = old_state;
 
     if (!done) {
         draw_container(selected);
@@ -401,7 +391,7 @@ static char wait_key(void) {
             update_states();
             start = (unsigned int)clock();
             if (!is_on_screen(measured)) measured = top; /* all were, or the list has scrolled */
-            measuring = !demo;
+            measuring = 1;
         } else if (measuring && is_on_screen(measured)) {
             update_usage(measured);
             ++measured;
@@ -422,9 +412,11 @@ int main(void) {
     bgcolor(COLOR_BLACK);
     clrscr();
 
-    demo = !uci_present();
-    if (demo) demo_load(&list);
-    if (demo || load_address()) {
+    if (!uci_present()) {
+        show_line(0, COLOR_WHITE, "Enable the Ultimate's Command Interface");
+        return 0;
+    }
+    if (load_address()) {
         draw_screen();
         refresh();
     } else if (!change_address()) {
@@ -475,15 +467,11 @@ int main(void) {
             case 'i':
             case 'l':
                 if (!list.count) break;
-                view_container(&list.items[selected], key, demo);
+                view_container(&list.items[selected], key);
                 draw_screen();
                 break;
             case 'a':
-                if (demo) {
-                    show_note(); /* there is no server */
-                } else if (!change_address()) {
-                    draw_screen();
-                }
+                if (!change_address()) draw_screen();
                 break;
             case 'q':
                 clrscr();

@@ -31,27 +31,15 @@ static void draw_title(const struct container *item, char page) {
     show_title(page == 'l' ? " Logs " : " Info ", item->name, position);
 }
 
-
-static unsigned char load(const struct container *item, char page, unsigned char demo) {
-    text_clear(page == 'i');
-    if (page == 'l') {
-        if (!demo) return docker_logs(item);
-        demo_logs();
-    } else {
-        if (!demo) return docker_info(item);
-        demo_info(item);
-    }
-    return 1;
-}
-
-static void open_page(const struct container *item, char page, unsigned char demo) {
+static void open_page(const struct container *item, char page) {
     text_clear(0);
     clrscr();
     draw_title(item, page);
     show_keys(" CRSR up/down  F1/F7 page  R refresh", " I info  L logs  RUN/STOP back");
     show_message(COLOR_LIGHTBLUE, "loading...", "");
 
-    if (!load(item, page, demo)) {
+    text_clear(page == 'i');
+    if (!((page == 'l') ? docker_logs(item) : docker_info(item))) {
         text_clear(0);
         show_message(COLOR_LIGHTRED, docker_error, docker_hint);
         return;
@@ -63,7 +51,7 @@ static void open_page(const struct container *item, char page, unsigned char dem
     text_show(top, TEXT_ROW, TEXT_HEIGHT);
 }
 
-void view_container(const struct container *item, char page, unsigned char demo) {
+void view_container(const struct container *item, char page) {
     char key = page;
     int new_top;
 
@@ -75,7 +63,7 @@ void view_container(const struct container *item, char page, unsigned char demo)
                 page = key;
                 /* fall through */
             case 'r':
-                open_page(item, page, demo);
+                open_page(item, page);
                 new_top = top;
                 break;
             case KEY_UP:
