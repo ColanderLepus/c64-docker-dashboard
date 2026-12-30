@@ -4,89 +4,24 @@ A Docker manager that runs on a Commodore 64 Ultimate. It lists the containers o
 
 ![dockman64 with demo data: a list of containers with their states, and the keys to start, stop and restart them](docs/screenshot.png)
 
-The C64 talks directly to the Docker Engine API over your local network. There is no helper program to install on the server, but you do have to open Docker's network port to the C64.
+The C64 talks directly to the Docker Engine API over your local network. There is no helper program to install on the server.
 
 ## Requirements
 
 - A Commodore 64 Ultimate with firmware 1.2 or later. Tested with 1.2.1. Other Ultimate products need firmware 3.15 or later and are untested.
-- A Linux server that runs Docker with systemd, on the same network as the C64.
-- A fixed IP address for both.
+- A Docker server whose [API is available over TCP](https://docs.docker.com/engine/daemon/remote-access/) to the C64, without TLS.
 - [cc65](https://cc65.github.io/) to build the program, because the server's address is compiled in.
 
-The examples below use `10.0.0.10` for the server and `10.0.0.64` for the C64. Replace them with your own.
-
-## 1. Set up the server
-
-> [!WARNING]
-> Docker's network port has no password, and anyone who can reach it has full control of the server. Set up the firewall rule before you open the port, and never make the port reachable from the internet. The traffic isn't encrypted, so use this only on a network you trust.
-
-Create `/etc/docker-api.nft`. This nftables rule lets the C64 reach port 2375 and blocks everything else, including the server itself:
-
-```
-table inet docker_api
-delete table inet docker_api
-table inet docker_api {
-    chain input {
-        type filter hook input priority -10; policy accept;
-        ip saddr 10.0.0.64 tcp dport 2375 accept
-        tcp dport 2375 drop
-    }
-}
-```
-
-Check it for mistakes, and see where `nft` is installed:
-
-```bash
-sudo nft -c -f /etc/docker-api.nft && echo RULE OK
-command -v nft
-```
-
-If you already use another firewall, such as `ufw`, it has to allow the C64 to reach port 2375 as well.
-
-Next, look at how Docker is started now:
-
-```bash
-systemctl cat docker | grep ExecStart
-```
-
-Then run `sudo systemctl edit docker` and add the lines below. The last line should be your own `ExecStart` line with `-H tcp://10.0.0.10:2375 --tls=false` added. The empty `ExecStart=` is needed to replace the original.
-
-```ini
-[Service]
-ExecStartPre=/usr/sbin/nft -f /etc/docker-api.nft
-ExecStart=
-ExecStart=/usr/bin/dockerd -H fd:// -H tcp://10.0.0.10:2375 --tls=false --containerd=/run/containerd/containerd.sock
-```
-
-The rule is loaded each time before Docker starts. If that fails, Docker doesn't start, so the port is never open without the rule.
-
-Restart Docker. This normally stops all containers, and only those with a restart policy start again by themselves.
-
-```bash
-sudo systemctl restart docker
-```
-
-To check the rule, open `http://10.0.0.10:2375/version` on another computer. It should time out.
-
-To undo all this, run the commands below. `revert` also removes any other changes you have made to the Docker service with `systemctl edit`.
-
-```bash
-sudo systemctl revert docker
-sudo systemctl restart docker
-sudo nft delete table inet docker_api
-sudo rm /etc/docker-api.nft
-```
-
-## 2. Set up the C64
+## Set up the C64
 
 In the Ultimate's settings, enable:
 
 - **Command Interface**, which the program uses to reach the network. In firmware 1.2 it is on the Memory page.
 - **Web Remote Control Service**, if you want to send the program to the C64 from your PC or take screenshots.
 
-## 3. Build and run
+## Build and run
 
-Set `DOCKER_ADDRESS` in [src/docker.h](src/docker.h) to your server's address, then build:
+Set `DOCKER_ADDRESS` and `DOCKER_PORT` in [src/docker.h](src/docker.h) to match your server, then build:
 
 ```bash
 cl65 -t c64 -o dockman64.prg src/main.c src/docker.c src/demo.c src/uci.c
@@ -98,7 +33,7 @@ Copy `dockman64.prg` to a USB stick and run it from the Ultimate's file browser,
 node tools/run-on-c64u.mjs 10.0.0.64 dockman64.prg
 ```
 
-If the Ultimate has a network password, set it in the `C64U_PASSWORD` environment variable first.
+Replace `10.0.0.64` with your C64's address. If the Ultimate has a network password, set it in the `C64U_PASSWORD` environment variable first.
 
 ### With VS Code
 
