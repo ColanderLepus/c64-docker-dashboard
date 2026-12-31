@@ -7,15 +7,16 @@ import { DOWN, F1, F7, FIRST, KEYS, LIGHT_BLUE, LIST_KEYS } from "./setup.mjs";
 import { PAGE_HEIGHT, STOP, UP, WHITE } from "./setup.mjs";
 import { expectMessage, expectRows, expectTitle, start } from "./setup.mjs";
 
-// Opens the page of a container with these details.
-function openInfo(details) {
-    const machine = start({ containers: [container("web", details)] });
+// Opens the page of a container that has this in the list, and this only in its details.
+function openInfo(inList, details = {}) {
+    const machine = start({ containers: [container("web", inList)] });
+    machine.docker.details.web = details;
     machine.c64.press("i");
     return machine;
 }
 
 test("shows the details of a container", () => {
-    const { c64 } = openInfo({
+    const inList = {
         Image: "ghcr.io/example/My_App:1.2",
         Command: "/run.sh --verbose",
         Status: "Up 3 days (healthy)",
@@ -30,8 +31,9 @@ test("shows the details of a container", () => {
             { Type: "bind", Source: "/srv/web", Destination: "/config" },
             { Type: "volume", Name: "web-data", Source: "/var/lib/x", Destination: "/data" },
         ],
-    });
-    expectTitle(c64, "Info web", "1-18/18");
+    };
+    const { c64 } = openInfo(inList, { restartPolicy: "unless-stopped" });
+    expectTitle(c64, "Info web", "1-20/20");
     expectRows(
         c64,
         FIRST,
@@ -43,6 +45,8 @@ test("shows the details of a container", () => {
         " Up 3 days (healthy)",
         "Created",
         " 2026-12-24",
+        "Restart policy",
+        " unless-stopped",
         "Network",
         " bridge 172.17.0.2",
         "Ports",
@@ -74,8 +78,63 @@ test("shows every kind of network", () => {
     ];
     for (const [Networks, NetworkMode, expected] of cases) {
         const { c64 } = openInfo({ NetworkSettings: { Networks }, HostConfig: { NetworkMode } });
-        expectRows(c64, FIRST + 8, "Network", ` ${expected}`, "");
+        expectRows(c64, FIRST + 10, "Network", ` ${expected}`, "");
     }
+});
+
+test("shows what the last health check said", () => {
+    const old = [0, "an older one"];
+    const cases = [
+        [[[1, "curl: (7) Failed to connect\n"]], [" curl: (7) Failed to connect"]],
+        [[old, old, old, old, [0, "OK"]], [" OK"]], // Docker keeps five
+        [[old, [1, "first\r\nsecond\n"]], [" first  second"]],
+        [[old, [22, ""]], [" exit code 22"]],
+        [[[0, ""]], [" exit code 0"]],
+        [[[1, '<a href="?x&y">\\o/\t\u001b[1mbold']], [' <a href="?x&y">/o/ bold']],
+        [[[-1, "Health check exceeded timeout (5s)"]], [" Health check exceeded timeout (5s)"]],
+        // The Ultimate sends only the first part of a very long text
+        [
+            [[1, "0123456789".repeat(400)]],
+            [..."0123456789".repeat(26).slice(0, 253).match(/.{1,39}/g)].map((part) => ` ${part}`),
+        ],
+    ];
+    for (const [healthLog, expected] of cases) {
+        const { c64 } = openInfo({}, { healthLog });
+        expectRows(c64, FIRST + 8, "Health check", ...expected, "Restart policy", " no");
+    }
+});
+
+test("shows no health check if there was none", () => {
+    for (const healthLog of [undefined, null, []]) {
+        const { c64 } = openInfo({}, { healthLog });
+        expectRows(c64, FIRST + 6, "Created", " 2026-12-24", "Restart policy", " no", "Network");
+    }
+});
+
+test("reads details of any length, in parts of any size", () => {
+    const long = [1, "a \"quoted\" <word>\\\n".repeat(200) + "\\"];
+    const healthLog = [long, long, long, long, [1, "<the last>\n"]];
+    const machine = openInfo({}, { healthLog, environment: ["x".repeat(20000)] });
+    const { c64, ultimate } = machine;
+    for (const size of [Infinity, 100, 7, 1]) {
+        ultimate.maxRead = size;
+        c64.press("r");
+        expectMessage(c64, "");
+        expectRows(c64, FIRST + 8, "Health check", " <the last>", "Restart policy", " no", "Network");
+    }
+});
+
+test("says so if the container disappears halfway", () => {
+    const { c64, docker } = openInfo();
+    const { request } = docker;
+    docker.request = function (text) {
+        this.containers = [];
+        return request.call(this, text);
+    };
+    const id = docker.containers[0].Id.slice(0, 12);
+    c64.press("r");
+    expectRows(c64, FIRST, "");
+    expectMessage(c64, `No such container: ${id}`, "docker refused the request");
 });
 
 test("shows ports of IPv6 addresses", () => {
@@ -87,7 +146,7 @@ test("shows ports of IPv6 addresses", () => {
     });
     expectRows(
         c64,
-        FIRST + 10,
+        FIRST + 12,
         "Ports",
         " :::8080 -> 80/tcp",
         " fd12:3456:789a::1:8081 -> 81/tcp",
@@ -117,7 +176,8 @@ test("continues long lines on the next row, and scrolls", () => {
         " nginx:1.29",
         "Command",
         ...Command.match(/.{1,39}/g).map((part) => ` ${part}`),
-        ...["Status", " Up 2 days", "Created", " 2026-12-24", "Network", " bridge 172.17.0.2"],
+        ...["Status", " Up 2 days", "Created", " 2026-12-24"],
+        ...["Restart policy", " no", "Network", " bridge 172.17.0.2"],
         ...["Mounts", ...Mounts.map((mount) => ` ${mount.Source} -> /x`)],
     ];
     const last = text.length - PAGE_HEIGHT;

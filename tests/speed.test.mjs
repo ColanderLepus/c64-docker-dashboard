@@ -15,7 +15,7 @@ test("is fast with 12 containers", () => {
     expectTime("Starting", startTime, 620);
     expectTime("A refresh", c64.press("r"), 250);
     expectTime("Selecting the next container", c64.press(DOWN), 11);
-    expectTime("The information page", c64.press("i"), 170);
+    expectTime("The information page", c64.press("i"), 220);
     c64.press(STOP);
     c64.press("t");
     expectTime("Restarting a container", c64.press("y"), 60);

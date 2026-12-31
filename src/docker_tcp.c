@@ -1,8 +1,8 @@
 /*
  * Actions, logs and measurements, over a plain TCP connection. Docker answers actions with
  * "204 No Content", and the HTTP target of some firmware versions waits forever for the
- * content. Logs are not JSON, and can be longer than that target accepts. The numbers in a
- * measurement are too big for it.
+ * content. Logs are not JSON, and like the details of a container, they can be longer than that
+ * target accepts. The numbers in a measurement are too big for it.
  */
 #include "docker.h"
 
@@ -99,6 +99,30 @@ static unsigned char skip(const char *text) {
     return 0;
 }
 
+/* Returns 0 at the end of the answer. */
+static unsigned char read_byte(void) {
+    if (!more()) return 0;
+    return uci_reply[next++];
+}
+
+/* Reads the next character of a text in JSON. Returns 0 at its end. */
+static unsigned char read_character(void) {
+    unsigned char c = read_byte();
+    unsigned char i, digit;
+
+    if (c == '"') return 0;
+    if (c != '\\') return c;
+    c = read_byte();
+    if (c == 'n' || c == 'r' || c == 't') return ' ';
+    if (c != 'u') return c;
+    for (i = 4; i; --i) { /* Docker writes "<" as "\u003c" */
+        digit = read_byte();
+        if (digit > '9') digit += 9;
+        c = (c << 4) | (digit & 0x0F);
+    }
+    return c;
+}
+
 /* Reads {"message":"..."}. If it is long, only the end is kept: that is where Docker says
    what is wrong. */
 static void read_error(void) {
@@ -106,14 +130,7 @@ static void read_error(void) {
     unsigned char c;
 
     if (skip("\"message\":\"")) {
-        while (more()) {
-            c = uci_reply[next];
-            ++next;
-            if (c == '"') break;
-            if (c == '\\' && more()) {
-                c = uci_reply[next];
-                ++next;
-            }
+        while ((c = read_character()) != 0) {
             if (used == sizeof(docker_error) - 1) {
                 memmove(docker_error, docker_error + 1, --used);
             }
@@ -235,6 +252,82 @@ static unsigned long read_number(unsigned char unused) {
 static unsigned long read_field(const char *name, unsigned char unused) {
     skip(name);
     return read_number(unused);
+}
+
+static char details[254]; /* the last text that was read */
+
+/* Reads the rest of a text in JSON. What does not fit is left out. */
+static void read_text(void) {
+    unsigned char used = 0;
+    unsigned char c;
+
+    while ((c = read_character()) != 0) {
+        details[used] = c;
+        ++used;
+        if (used != sizeof(details) - 1) continue;
+        while (more()) { /* this is faster, and there can be 4 KB of it */
+            c = uci_reply[next];
+            ++next;
+            if (c == '"') break;
+            if (c == '\\') read_byte();
+        }
+        break;
+    }
+    details[used] = 0;
+}
+
+static void add_detail(const char *heading) {
+    text_add(heading);
+    text_add(details);
+    text_add("\n");
+}
+
+/* Reads "Health", the last field of the state, if the container has health checks. Docker keeps
+   the last five, with the newest at the end. */
+static void add_health_check(void) {
+    unsigned char exit_code;
+    unsigned char found = 0;
+    unsigned char c;
+
+    skip("\"FinishedAt\":\"");
+    read_text();
+    if (read_byte() != ',') return;
+    skip("\"Log\":"); /* [{...},{...}], [] or null */
+    for (;;) {
+        c = read_byte();
+        if (c == '{') {
+            found = 1;
+            exit_code = (unsigned char)read_field("\"ExitCode\":", 0);
+            skip("\"Output\":\"");
+            read_text();
+        } else if (c != '[' && c != '}' && c != ',') {
+            break;
+        }
+    }
+    if (!found) return;
+    if (!details[0]) {
+        strcpy(details, "exit code ");
+        strcat(details, number_text(exit_code));
+    }
+    add_detail("Health check\n ");
+}
+
+unsigned char docker_add_details(const struct container *item) {
+    if (!request("GET", item, "json")) return 0;
+
+    /* In the order that Docker sends them */
+    skip("\"Created\":\"");
+    read_text();
+    details[10] = 0; /* only the date */
+    add_detail("Created\n ");
+    add_health_check();
+    skip("\"RestartPolicy\":{\"Name\":\"");
+    read_text();
+    add_detail("Restart policy\n ");
+
+    if (connection == GIVEN_UP) docker_failed("press r to try again");
+    close_connection();
+    return connection != GIVEN_UP;
 }
 
 /* Writes a number of tenths in 4 places, and then its unit: "12.3%". From the limit on, the

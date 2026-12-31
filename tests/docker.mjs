@@ -16,6 +16,7 @@ export class Docker {
         this.withHealthCheck = new Set(); // the containers that had one before a pause
         this.logs = []; // the lines of every container
         this.hasTerminal = false; // logs are sent as they are then
+        this.details = {}; // by name: { healthLog: [[exit code, output]...], restartPolicy: "no" }
         this.usage = {}; // by name, what differs from USAGE
         this.isOld = false; // before version 29, the usage was sent in another order
         this.status = "200 OK"; // of every list
@@ -50,6 +51,40 @@ export class Docker {
         return found.slice(0, limit);
     }
 
+    // The details of a container, with the names in the same order as Docker
+    inspect({ Id, Names, Created, State, Mounts }) {
+        const name = Names[0]?.slice(1);
+        const { healthLog, restartPolicy = "no", environment = [] } = this.details[name] ?? {};
+        const state = {
+            ...{ Status: State, Running: State === "running", Pid: 1234, ExitCode: 0, Error: "" },
+            ...{ StartedAt: "2026-12-30T18:00:00.1Z", FinishedAt: "0001-01-01T00:00:00Z" },
+        };
+        if (healthLog !== undefined) {
+            const Log = (healthLog ?? []).map(([ExitCode, Output]) => {
+                const Start = "2026-12-30T18:00:00.123456789+01:00";
+                return { Start, End: Start, ExitCode, Output };
+            });
+            state.Health = { Status: "unhealthy", FailingStreak: 3, Log: healthLog && Log };
+        }
+        const json = JSON.stringify({
+            Id,
+            Created: new Date(Created * 1000).toISOString().replace("Z", "456789Z"),
+            Path: "/docker-entrypoint.sh",
+            Args: ["nginx"],
+            State: state,
+            Name: Names[0],
+            RestartCount: 0,
+            HostConfig: {
+                Binds: null,
+                NetworkMode: "bridge",
+                RestartPolicy: { Name: restartPolicy, MaximumRetryCount: 0 },
+            },
+            Mounts,
+            Config: { Env: environment },
+        });
+        return json.replace(/[<>&]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`) + "\n";
+    }
+
     // Is there a server at this address? Capitals make no difference in a name.
     connect(address) {
         return this.isUp && address.toLowerCase() === this.address;
@@ -70,6 +105,7 @@ export class Docker {
 
         if (!container) return errorResponse("404 Not Found", `No such container: ${id}`);
         if (isMeasured) return response("200 OK", this.measure(container));
+        if (method === "GET" && what === "json") return response("200 OK", this.inspect(container));
         if (method === "POST") return this.act(container, what);
         if (method === "DELETE" && !what) return this.remove(container);
         if (method === "GET" && what === "logs?stdout=1&stderr=1&tail=100") {

@@ -72,7 +72,7 @@ Replace `10.0.0.64` with your C64's address. If the Ultimate has a network passw
 | K | Kill the container |
 | D | Remove the container |
 | M | Switch between these keys and the ones below on the screen |
-| I | Show information about the container: image, command, status, date, network, ports and mounts |
+| I | Show information about the container: image, command, status, last health check, date, restart policy, network, ports and mounts |
 | L | Show the last 100 lines of the container's logs |
 | R | Refresh the list |
 | A | Change the address of the Docker server |
@@ -106,8 +106,8 @@ The program is written in C. The parts that run most often are in assembly, whic
 | [src/screen.c](src/screen.c) | What all screens have in common |
 | [src/line.s](src/line.s) | Draws a row of the screen |
 | [src/config.c](src/config.c) | The server's address, on disk |
-| [src/docker.c](src/docker.c) | The list and the details of containers, through the firmware's HTTP client |
-| [src/docker_tcp.c](src/docker_tcp.c) | Actions, logs and measurements, over a plain TCP connection |
+| [src/docker.c](src/docker.c) | The list and most details of containers, through the firmware's HTTP client |
+| [src/docker_tcp.c](src/docker_tcp.c) | Actions, logs, measurements and the rest of the details, over a plain TCP connection |
 | [src/number.s](src/number.s) | Turns numbers into text, and back |
 | [src/uci.s](src/uci.s) | Access to the Ultimate's command interface |
 | [src/memory.cfg](src/memory.cfg) | Where everything goes in the C64's memory |

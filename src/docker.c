@@ -286,49 +286,6 @@ static void add_field(const char *heading, const char *field) {
     text_add("\n");
 }
 
-static void add_number(unsigned int number) {
-    text_add(number_text(number));
-}
-
-/* Adds the month or the day of a date. */
-static void add_date_part(unsigned char number) {
-    text_add(number < 10 ? "-0" : "-");
-    add_number(number);
-}
-
-#define FOUR_YEARS (4 * 365 + 1) /* in days, which is right until 2100 */
-
-/* Docker gives the time in seconds since 1970. */
-static void add_created(void) {
-    static const unsigned char month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    unsigned int days = 366 + 365;
-    unsigned char years = 0; /* since 1968, which was a leap year */
-    unsigned char month = 0;
-    unsigned char length;
-
-    if (query("Created") == TYPE_INTEGER) days += (unsigned int)(REPLY_NUMBER / 86400UL);
-    while (days >= FOUR_YEARS) {
-        days -= FOUR_YEARS;
-        years += 4;
-    }
-    for (;;) {
-        length = month_days[month];
-        if (month == 1 && (years & 3) == 0) ++length;
-        if (days < length) break;
-        days -= length;
-        if (++month == 12) {
-            month = 0;
-            ++years;
-        }
-    }
-
-    text_add("Created\n ");
-    add_number(1968 + years);
-    add_date_part(month + 1);
-    add_date_part((unsigned char)days + 1);
-    text_add("\n");
-}
-
 /* The networks are the keys of an object, and only the first of them can be read.
    The reply is: type, number of networks, length of the first name, the name. */
 static void add_network(void) {
@@ -355,7 +312,7 @@ static void add_network(void) {
 
     if (count > 1) {
         text_add(" (and ");
-        add_number(count - 1);
+        text_add(number_text(count - 1));
         text_add(" more)");
     }
     text_add("\n");
@@ -393,10 +350,10 @@ static void add_ports(void) {
                 text_add(REPLY_TEXT);
                 text_add(":");
             }
-            add_number(public_port);
+            text_add(number_text(public_port));
             text_add(" -> ");
         }
-        add_number(private_port);
+        text_add(number_text(private_port));
         text_add("/");
         query_item("Type");
         text_add(REPLY_TEXT);
@@ -424,7 +381,8 @@ unsigned char docker_info(const struct container *item) {
     add_field("Image\n ", "Image");
     add_field("Command\n ", "Command");
     add_field("Status\n ", "Status");
-    add_created();
+    if (uci_timed_out) return docker_failed("press r to try again");
+    if (!docker_add_details(item)) return 0;
     add_network();
     add_ports();
     add_mounts();

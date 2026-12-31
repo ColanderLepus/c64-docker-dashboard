@@ -17,4 +17,8 @@ unsigned char docker_failed(const char *hint);
 /* or in docker_error[], if Docker sent one. */
 unsigned char docker_refused(void);
 
+/* Adds what is only in the details of a container to the text of the information page. These
+   can be more than the firmware's HTTP client accepts. */
+unsigned char docker_add_details(const struct container *item);
+
 #endif
